@@ -76,6 +76,74 @@ final class WindowsScreensTests: XCTestCase {
         XCTAssertEqual(screens.main?.frame.size, CGSize(width: 1920, height: 1080))
     }
 
+    func testCancellingPendingObserversAndSubscribingDuringRefresh() {
+        let source = DisplaySource([])
+        let screens = WindowsScreens(source: source)
+        var original: [PlatformObservation] = []
+        var replacement: PlatformObservation?
+        var calls = 0
+        var replacementCalls = 0
+        for _ in 0..<2 {
+            original.append(screens.observeParameters { [weak screens] in
+                calls += 1
+                original.forEach { $0.cancel() }
+                replacement = screens?.observeParameters { replacementCalls += 1 }
+            })
+        }
+        defer { replacement?.cancel() }
+
+        source.monitors = [monitor("main", 0, 0, 1920, 1080, primary: true)]
+        source.emitChange()
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(replacementCalls, 0)
+        source.emitChange()
+        XCTAssertEqual(replacementCalls, 0)
+
+        source.monitors = []
+        source.emitChange()
+        XCTAssertNil(screens.main)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(replacementCalls, 1)
+    }
+
+    func testSelfCancellationKeepsOtherObserversActive() {
+        let source = DisplaySource([])
+        let screens = WindowsScreens(source: source)
+        var observers: [PlatformObservation] = []
+        var calls = [0, 0]
+        for index in calls.indices {
+            observers.append(screens.observeParameters {
+                calls[index] += 1
+                observers[index].cancel()
+            })
+        }
+        source.monitors = [monitor("main", 0, 0, 1920, 1080, primary: true)]
+        source.emitChange()
+        XCTAssertEqual(calls, [1, 1])
+        source.monitors = []
+        source.emitChange()
+        XCTAssertNil(screens.main)
+        XCTAssertEqual(calls, [1, 1])
+    }
+
+    func testCancellingObserverCanReleaseAnotherObservation() {
+        let source = DisplaySource([])
+        let screens = WindowsScreens(source: source)
+        let observation = screens.observeParameters { [other = screens.observeParameters({ XCTFail("Cancelled inner observer was notified") })] in
+            XCTFail("Cancelled outer observer was notified")
+            other.cancel()
+        }
+        let cancelled = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            observation.cancel()
+            cancelled.signal()
+        }
+        guard cancelled.wait(timeout: .now() + 2) == .success else { return XCTFail("Nested cancellation blocked") }
+        source.monitors = [monitor("main", 0, 0, 1920, 1080, primary: true)]
+        source.emitChange()
+        XCTAssertNotNil(screens.main)
+    }
+
     func testNotifiesOnlyWhenLayoutChangesAndRespectsCancellation() {
         let primary = monitor("main", 0, 0, 1920, 1080, primary: true)
         let side = monitor("side", 1920, 0, 1920, 1080)

@@ -222,17 +222,14 @@ public final class LinuxScreens: PlatformScreens {
 
     public func refresh() {
         let updated = LinuxDisplayLayout(source.currentMonitors())
-        let handlers: [() -> Void]
-        lock.lock()
-        guard updated != layout else {
-            lock.unlock()
-            return
+        let ids: [UInt64] = lock.withLock {
+            guard updated != layout else { return [] }
+            layout = updated
+            return Array(observers.keys)
         }
-        layout = updated
-        handlers = Array(observers.values)
-        lock.unlock()
-        for handler in handlers {
-            handler()
+        for id in ids {
+            let handler = lock.withLock { observers[id] }
+            handler?()
         }
     }
 

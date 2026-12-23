@@ -82,6 +82,56 @@ final class LinuxScreensTests: XCTestCase {
         XCTAssertEqual(LinuxScreens(source: source).all, LinuxDisplayLayout([monitor]).screens)
     }
 
+    func testCancellingPendingObserversAndSubscribingDuringRefresh() {
+        let source = DisplaySource([])
+        let screens = LinuxScreens(source: source)
+        var original: [PlatformObservation] = []
+        var replacement: PlatformObservation?
+        var calls = 0
+        var replacementCalls = 0
+        for _ in 0..<2 {
+            original.append(screens.observeParameters { [weak screens] in
+                calls += 1
+                original.forEach { $0.cancel() }
+                replacement = screens?.observeParameters { replacementCalls += 1 }
+            })
+        }
+        defer { replacement?.cancel() }
+
+        source.monitors = [LinuxMonitor(name: "DP-1", geometry: LinuxRect(x: 0, y: 0, width: 1920, height: 1080))]
+        source.emitChange()
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(replacementCalls, 0)
+        source.emitChange()
+        XCTAssertEqual(replacementCalls, 0)
+
+        source.monitors = []
+        source.emitChange()
+        XCTAssertNil(screens.main)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(replacementCalls, 1)
+    }
+
+    func testSelfCancellationKeepsOtherObserversActive() {
+        let source = DisplaySource([])
+        let screens = LinuxScreens(source: source)
+        var observers: [PlatformObservation] = []
+        var calls = [0, 0]
+        for index in calls.indices {
+            observers.append(screens.observeParameters {
+                calls[index] += 1
+                observers[index].cancel()
+            })
+        }
+        source.monitors = [LinuxMonitor(name: "DP-1", geometry: LinuxRect(x: 0, y: 0, width: 1920, height: 1080))]
+        source.emitChange()
+        XCTAssertEqual(calls, [1, 1])
+        source.monitors = []
+        source.emitChange()
+        XCTAssertNil(screens.main)
+        XCTAssertEqual(calls, [1, 1])
+    }
+
     func testNotifiesOnlyOnChangesAndCancelsCleanly() {
         let primary = LinuxMonitor(name: "eDP-1", geometry: LinuxRect(x: 0, y: 0, width: 1920, height: 1080), scale: 1, isPrimary: true)
         let source = DisplaySource([primary])
