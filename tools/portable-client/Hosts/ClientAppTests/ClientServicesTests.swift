@@ -291,7 +291,7 @@ final class ClientServicesTests: XCTestCase {
         try bus.send("late")
         XCTAssertTrue(paths.wait(self) { !$0.isConnected })
         try bus.send("gone")
-        XCTAssertTrue(paths.wait(self) { $0 == .unknown })
+        XCTAssertTrue(paths.wait(self) { $0.isConnected && $0.isMetered && $0.address == ClientServices.localAddress() })
     }
     #elseif os(Windows)
     private final class SilentHost: WindowsMicrophoneHost {

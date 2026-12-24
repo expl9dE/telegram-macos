@@ -12,7 +12,11 @@ public struct PlatformNetworkPath: Equatable {
         (self.isConnected, self.isMetered, self.address) = (isConnected, isMetered, address)
     }
 
-    public static let unknown = PlatformNetworkPath(isConnected: true, isMetered: true)
+    public static let unknown = fallback(address: nil)
+
+    package static func fallback(address: Data?) -> Self {
+        PlatformNetworkPath(isConnected: true, isMetered: true, address: address)
+    }
 }
 
 public struct PlatformSessionHandlers {

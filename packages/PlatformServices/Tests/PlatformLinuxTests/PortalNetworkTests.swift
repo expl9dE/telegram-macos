@@ -74,6 +74,35 @@ final class PortalNetworkTests: XCTestCase {
         XCTAssertEqual(reported().map(\.isConnected), [true, true, false])
     }
 
+    func testAddressChangesWhileThePortalIsUnavailable() {
+        let cable = Data([10, 0, 0, 2]), phone = Data([172, 20, 10, 2])
+        var address: Data? = cable, reads = 0
+        observation = nil
+        observation = PortalNetwork(bus: bus) { reads += 1; return address }.observePath(on: queue) { [unowned self] in self.paths.append($0) }
+        for next in [cable, cable, phone, phone, nil] {
+            address = next
+            bus.replies.last?(nil)
+            _ = reported()
+            bus.changed?()
+        }
+        let late = bus.replies.last
+        address = phone
+        bus.changed?()
+        bus.replies.last?(PortalNetworkStatus(isAvailable: false, isMetered: false, connectivity: 4))
+        XCTAssertEqual(reads, 6)
+        late?(nil)
+        XCTAssertEqual(reported(), [
+            PlatformNetworkPath(isConnected: true, isMetered: true, address: cable),
+            PlatformNetworkPath(isConnected: true, isMetered: true, address: phone),
+            .unknown,
+            PlatformNetworkPath(isConnected: false, isMetered: false, address: phone)
+        ])
+        bus.changed?()
+        observation?.cancel()
+        bus.replies.last?(nil)
+        XCTAssertEqual(reported().count, 4)
+    }
+
     func testCancellingStopsListening() {
         observation?.cancel()
         XCTAssertNil(bus.changed)

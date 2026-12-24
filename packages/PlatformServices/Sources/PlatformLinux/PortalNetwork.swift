@@ -33,7 +33,9 @@ public final class PortalNetwork: PlatformNetwork {
     public func observePath(on queue: DispatchQueue, _ handler: @escaping (PlatformNetworkPath) -> Void) -> PlatformObservation {
         let watch = PlatformWatch(queue: queue, handler: handler)
         let read: () -> Void = { [weak watch, bus, address] in
-            watch?.refresh { reply in bus.readNetworkStatus { reply($0?.path(from: address()) ?? .unknown) } }
+            watch?.refresh { reply in
+                bus.readNetworkStatus { reply($0?.path(from: address()) ?? .fallback(address: address())) }
+            }
         }
         watch.follow(bus.onNetworkChange(read))
         read()

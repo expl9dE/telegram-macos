@@ -67,6 +67,30 @@ final class WindowsNetworkTests: XCTestCase {
         XCTAssertEqual(reported().map(\.address), [cable, radio])
     }
 
+    func testAddressChangesWhileTheConnectivityHintIsUnavailable() {
+        let cable = Data([10, 0, 0, 2]), phone = Data([172, 20, 10, 2])
+        var address: Data? = cable, reads = 0
+        let observation = WindowsNetwork(source: source) { reads += 1; return address }.observePath(on: queue) { [unowned self] in self.paths.append($0) }
+        _ = reported()
+        for next in [cable, phone, phone, nil] {
+            queue.sync { address = next }
+            source.changed?()
+            _ = reported()
+        }
+        source.state = WindowsNetworkState(connectivity: [], cost: [])
+        queue.sync { address = phone }
+        source.changed?()
+        XCTAssertEqual(reported(), [
+            PlatformNetworkPath(isConnected: true, isMetered: true, address: cable),
+            PlatformNetworkPath(isConnected: true, isMetered: true, address: phone),
+            .unknown,
+            PlatformNetworkPath(isConnected: false, isMetered: false, address: phone)
+        ])
+        XCTAssertEqual(queue.sync { reads }, 6)
+        observation.cancel()
+        XCTAssertNil(source.changed)
+    }
+
     func testChangesAreReadAgainAndOnlyDifferencesReported() {
         source.state = WindowsNetworkState(connectivity: .ipv4Internet, cost: [])
         let observation = observe()
