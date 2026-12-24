@@ -16,6 +16,38 @@ final class PlatformLocationTests: XCTestCase {
         XCTAssertEqual(moscow.distance(to: moscow), 0, accuracy: 0.001)
     }
 
+    func testMetricDistancesKeepTheirScaleAndUseLocalNumbers() {
+        let german = Locale(identifier: "de_DE"), canadian = Locale(identifier: "en_CA")
+        for (meters, expected) in [(0.0, "0 m"), (994, "994 m"), (995, "1,0 km"), (1234, "1,2 km"), (1500, "1,5 km"), (9940, "9,9 km"), (9950, "10 km")] {
+            XCTAssertEqual(portableDistanceString(meters: meters, locale: german), expected)
+        }
+        XCTAssertEqual(portableDistanceString(meters: 2.5, locale: canadian), "2 m")
+        XCTAssertEqual(portableDistanceString(meters: 1250, locale: canadian), "1.2 km")
+        XCTAssertEqual(portableDistanceString(meters: 1500, locale: canadian), "1.5 km")
+        XCTAssertEqual(portableDistanceString(meters: 1500, locale: Locale(identifier: "en")), "1.5 km")
+    }
+
+    func testDistancesUseTheFormatRegionForFeetYardsAndMiles() {
+        let us = SystemLanguage(preferred: ["en-GB"], formats: "en-US").locale
+        let uk = SystemLanguage(preferred: ["en-US"], formats: "en-GB").locale
+        XCTAssertEqual(portableDistanceString(meters: 120, locale: us), "394 ft")
+        XCTAssertEqual(portableDistanceString(meters: 120, locale: uk), "131 yd")
+        XCTAssertEqual(portableDistanceString(meters: 804.671, locale: us), "2640 ft")
+        XCTAssertEqual(portableDistanceString(meters: 804.671, locale: uk), "880 yd")
+        for locale in [us, uk] {
+            XCTAssertEqual(portableDistanceString(meters: 804.672, locale: locale), "0.5 mi")
+            XCTAssertEqual(portableDistanceString(meters: 1609.344, locale: locale), "1.0 mi")
+            XCTAssertEqual(portableDistanceString(meters: 16012, locale: locale), "9.9 mi")
+            XCTAssertEqual(portableDistanceString(meters: 16012.9728, locale: locale), "10 mi")
+        }
+    }
+
+    #if !canImport(ObjectiveC)
+    func testHeadlessDistanceUsesSystemFormats() {
+        XCTAssertEqual(Platform.headless().distanceString(meters: 1500), portableDistanceString(meters: 1500, locale: SystemLanguage.current.locale))
+    }
+    #endif
+
     func testHeadlessGeocoderAnswersNothing() {
         let platform = Platform.headless()
         var place: PlatformPlace? = PlatformPlace(street: nil, city: "x", country: nil, countryCode: nil, state: nil)

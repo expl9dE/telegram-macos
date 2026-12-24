@@ -153,7 +153,7 @@ public extension PlatformServicing {
         (formatter.unitStyle, formatter.unitOptions, formatter.numberFormatter.maximumSignificantDigits) = (.long, .naturalScale, 2)
         return formatter.string(from: Measurement(value: meters, unit: UnitLength.meters))
         #else
-        return meters < 995 ? String(format: "%.0f m", meters) : String(format: meters < 9950 ? "%.1f km" : "%.0f km", meters / 1000)
+        return portableDistanceString(meters: meters, locale: SystemLanguage.current.locale)
         #endif
     }
     var videoMessageMovies: PlatformVideoMessageMovies? { nil }
@@ -164,6 +164,27 @@ public extension PlatformServicing {
     func makeLoopingVideoPlayer(url: URL, range: PlatformMediaRange?) -> PlatformLoopingVideoPlayer? { nil }
     var modelPreview: PlatformModelPreview? { nil }
     func displayClock(display: UInt32?, frame: @escaping (Double) -> Void) -> PlatformDisplayClock? { nil }
+}
+
+func portableDistanceString(meters: Double, locale: Locale) -> String {
+    let region: String?
+    if #available(macOS 13, *) { region = locale.region?.identifier } else { region = locale.regionCode }
+    let value: Double, unit: String, digits: Int
+    if region == "US" || region == "GB" {
+        let miles = meters / 1609.344
+        if miles >= 0.5 {
+            (value, unit, digits) = (miles, "mi", miles < 9.95 ? 1 : 0)
+        } else {
+            (value, unit, digits) = region == "US" ? (meters / 0.3048, "ft", 0) : (meters / 0.9144, "yd", 0)
+        }
+    } else {
+        (value, unit, digits) = meters < 995 ? (meters, "m", 0) : (meters / 1000, "km", meters < 9950 ? 1 : 0)
+    }
+    let formatter = NumberFormatter()
+    formatter.locale = locale
+    formatter.numberStyle = .decimal
+    formatter.positiveFormat = digits == 1 ? "0.0" : "0"
+    return (formatter.string(from: NSNumber(value: value)) ?? String(value)) + " " + unit
 }
 
 public protocol PlatformServicesProvider: AnyObject {
