@@ -99,6 +99,98 @@ final class PortalLocationTests: XCTestCase {
         XCTAssertEqual(bus.calls, ["create 3", "start s", "close s"])
     }
 
+    func testTheFirstValidPlaceWaitsForPermission() throws {
+        openSession()
+        let send = try XCTUnwrap(bus.locations["s"])
+        let answer = try XCTUnwrap(bus.responses[expectedHandle])
+        send(PortalLocationUpdate(latitude: 91, longitude: 0, accuracy: 1))
+        let before = Date()
+        send(PortalLocationUpdate(latitude: 1, longitude: 2, accuracy: 3))
+        let received = Date()
+        send(place)
+        XCTAssertTrue(results.isEmpty)
+        let count = lastTimer
+        answer(0)
+        bus.startReplies.removeFirst()(nil)
+        answer(1)
+        send(place)
+        let fix = try XCTUnwrap(results.first).get()
+        XCTAssertEqual([fix.latitude, fix.longitude, fix.accuracy], [1, 2, 3])
+        XCTAssertTrue((before ... received).contains(fix.date))
+        XCTAssertEqual(lastTimer, count)
+        assertFinished([.success(fix)])
+        XCTAssertEqual(bus.calls, ["create 3", "start s", "close s"])
+    }
+
+    func testAnEarlyPlaceCannotOverrideARefusal() throws {
+        for (code, error) in [(1, .denied), (7, .unavailable)] as [(UInt32, PlatformLocationError)] {
+            results = []
+            beginAndStart()
+            let answer = try XCTUnwrap(bus.responses[expectedHandle])
+            try XCTUnwrap(bus.locations["s"])(place)
+            XCTAssertTrue(results.isEmpty)
+            XCTAssertTrue(timers.isEmpty)
+            answer(code)
+            answer(0)
+            assertFinished([.failure(error)])
+        }
+        XCTAssertEqual(bus.calls.filter { $0 == "close s" }.count, 2)
+    }
+
+    func testAnEarlyPlaceNeedsApprovalOnTheCurrentHandle() throws {
+        openSession()
+        let stale = try XCTUnwrap(bus.responses[expectedHandle])
+        try XCTUnwrap(bus.locations["s"])(place)
+        bus.startReplies.removeFirst()("/other")
+        stale(0)
+        XCTAssertTrue(results.isEmpty)
+        try XCTUnwrap(bus.responses["/other"])(1)
+        assertFinished([.failure(.denied)])
+    }
+
+    func testAnEarlyPlaceIsDiscardedWhenTheRequestEnds() throws {
+        openSession()
+        let timeout = try XCTUnwrap(timers.values.first).action
+        let answer = try XCTUnwrap(bus.responses[expectedHandle])
+        try XCTUnwrap(bus.locations["s"])(place)
+        timeout()
+        bus.startReplies.removeFirst()(expectedHandle)
+        answer(0)
+        assertFinished([.failure(.unavailable)])
+        results = []
+        beginAndStart()
+        XCTAssertTrue(timers.isEmpty)
+        let lost = try XCTUnwrap(bus.losses.values.first)
+        try XCTUnwrap(bus.locations["s"])(place)
+        lost()
+        assertFinished([.failure(.unavailable)])
+        results = []
+        beginAndStart()
+        XCTAssertTrue(timers.isEmpty)
+        let late = try XCTUnwrap(bus.responses[expectedHandle])
+        try XCTUnwrap(bus.locations["s"])(place)
+        request?.cancel()
+        late(0)
+        assertFinished([])
+        XCTAssertEqual(bus.calls.filter { $0 == "close s" }.count, 3)
+    }
+
+    func testCancellationSuppressesAnApprovedPlaceWaitingForDelivery() throws {
+        var pending: [() -> Void] = []
+        let location = PortalLocation(bus: bus, deliver: { pending.append($0) })
+        let request = location.requestFix(accuracy: .street) { [unowned self] in self.results.append($0) }
+        bus.sessionReplies.removeFirst()("s")
+        let answer = try XCTUnwrap(bus.responses[expectedHandle])
+        try XCTUnwrap(bus.locations["s"])(place)
+        XCTAssertTrue(pending.isEmpty)
+        answer(0)
+        XCTAssertEqual(pending.count, 1)
+        request.cancel()
+        pending.forEach { $0() }
+        assertFinished([])
+        XCTAssertEqual(bus.calls, ["create 4", "start s", "close s"])
+    }
+
     func testStreetAccuracyIsAskedFor() {
         begin(.street)
         XCTAssertEqual(bus.calls, ["create 4"])
@@ -106,6 +198,7 @@ final class PortalLocationTests: XCTestCase {
 
     func testUnknownValuesAreLeftOutAndBrokenPlacesAreSkipped() throws {
         beginAndStart()
+        try XCTUnwrap(bus.responses[expectedHandle])(0)
         let send = try XCTUnwrap(bus.locations["s"])
         for update in [PortalLocationUpdate(latitude: 91, longitude: 0, accuracy: 1), .init(latitude: 1, longitude: nil, accuracy: 1), .init(latitude: 1, longitude: 1, accuracy: nil), .init(latitude: 1, longitude: 1, accuracy: -1)] { send(update) }
         XCTAssertEqual(results, [])

@@ -86,6 +86,8 @@ private final class PortalLocationRequest {
     private var session: String?
     private var responseHandle: String?
     private var response: PlatformObservation?
+    private var isAllowed = false
+    private var firstFix: PlatformLocationFix?
     private var pendingCall: (kind: Call, timer: PlatformObservation?)?
 
     init(bus: PortalLocationBus, schedule: @escaping PortalLocation.Schedule, deliver: @escaping (@escaping () -> Void) -> Void, completion: @escaping (Result<PlatformLocationFix, PlatformLocationError>) -> Void) {
@@ -119,7 +121,7 @@ private final class PortalLocationRequest {
         guard advance(from: nil, to: expected, opening: handle) else { return bus.close(session: handle) }
         keep(bus.onSessionClosed(session: handle) { [weak self] in self?.finish(.failure(.unavailable)) })
         keep(bus.onLocation(session: handle) { [weak self] update in
-            if let fix = update.fix(receivedAt: Date()) { self?.finish(.success(fix)) }
+            if let fix = update.fix(receivedAt: Date()) { self?.received(fix) }
         })
         listen(expected)
         guard beginCall(.start) else { return }
@@ -174,10 +176,26 @@ private final class PortalLocationRequest {
         unused?.cancel()
     }
 
+    private func received(_ fix: PlatformLocationFix) {
+        let ready = lock.withLock {
+            guard !isFinished, firstFix == nil else { return false }
+            firstFix = fix
+            return isAllowed
+        }
+        if ready { finish(.success(fix)) }
+    }
+
     private func answered(_ code: UInt32, on handle: String) {
         guard advance(from: handle, to: nil) else { return }
         switch code {
-        case 0: keep(schedule(PortalLocation.timeout) { [weak self] in self?.finish(.failure(.unavailable)) })
+        case 0:
+            lock.lock()
+            guard !isFinished else { return lock.unlock() }
+            isAllowed = true
+            let fix = firstFix
+            lock.unlock()
+            if let fix { return finish(.success(fix)) }
+            keep(schedule(PortalLocation.timeout) { [weak self] in self?.finish(.failure(.unavailable)) })
         case 1: finish(.failure(.denied))
         default: finish(.failure(.unavailable))
         }
@@ -214,6 +232,7 @@ private final class PortalLocationRequest {
         observations = []
         responseHandle = nil
         response = nil
+        firstFix = nil
         pendingCall = nil
         session = nil
         lock.unlock()
