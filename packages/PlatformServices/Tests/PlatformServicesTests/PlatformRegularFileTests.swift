@@ -224,6 +224,22 @@ final class PlatformRegularFileTests: XCTestCase {
         let file = root.appendingPathComponent("target")
         try Data([5, 6]).write(to: file)
         func share(_ url: URL) -> String { "//localhost/" + url.path.replacingOccurrences(of: ":", with: "$") }
+        let original = share(file)
+        let canonical = share(file.resolvingSymlinksInPath())
+        let prefix = URL(fileURLWithPath: "UNC").path + "/"
+        print("WP local", original == canonical, root.path == root.resolvingSymlinksInPath().path)
+        for path in [original, canonical] {
+            let url = URL(fileURLWithPath: path)
+            let raw = url.resolvingSymlinksInPath().path
+            let followed = url.followingLinks.path
+            let parent = files.resolvingParent(of: url)
+            print("WP input/read", path == original, url.path == path, files.readFile(url, maximumBytes: 2)?.bytes == [5, 6])
+            print("WP raw/self/network/cwd", raw == url.path, raw.hasPrefix("//"), raw.hasPrefix(prefix))
+            print("WP raw/UNC", raw == original, raw == canonical)
+            print("WP raw/cwd", raw == prefix + original.dropFirst(2), raw == prefix + canonical.dropFirst(2))
+            print("WP followed", followed == original, followed == canonical)
+            print("WP parent", parent == original, parent == canonical)
+        }
         XCTAssertEqual(URL(fileURLWithPath: share(file)).followingLinks.path, share(file.resolvingSymlinksInPath()))
         XCTAssertEqual(URL(fileURLWithPath: share(file) + ".gone").followingLinks.path, share(file) + ".gone")
         XCTAssertEqual(files.resolvingParent(of: URL(fileURLWithPath: share(file))), share(root.resolvingSymlinksInPath()) + "/target")
