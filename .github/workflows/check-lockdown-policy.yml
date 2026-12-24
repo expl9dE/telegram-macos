@@ -38,6 +38,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+          & $python --version
           $prefix = @()
           if ($IsWindows) {
             $url = 'https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe'
@@ -61,8 +63,8 @@ jobs:
             docker pull --quiet $image
             $prefix = @('--prefix', "docker run --rm --network none --user $(id -u):$(id -g) --env HOME=/tmp --volume ${PWD}:${PWD} --workdir $PWD $image")
           } else { throw 'Unexpected runner' }
-          python -B tools/test-linux-packages LockdownMode @prefix
-          python -B tools/test-linux-parsers LockdownModeTests @prefix
+          & $python -B tools/test-linux-packages LockdownMode @prefix
+          & $python -B tools/test-linux-parsers LockdownModeTests @prefix
 
       - name: Verify the exact set of portable policy tests
         shell: python
