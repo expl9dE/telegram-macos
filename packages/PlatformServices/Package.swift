@@ -10,6 +10,12 @@ let portableOnly = true
 #endif
 let linkage: Product.Library.LibraryType? = portableOnly ? nil : .dynamic
 
+let windows = Target.target(name: "PlatformWindows", dependencies: ["PlatformServices"])
+#if os(Windows)
+windows.dependencies.append("CWindowsAudio")
+windows.swiftSettings = [.define("WINDOWS_CALL_AUDIO")]
+#endif
+
 let package = Package(
     name: "PlatformServices",
     platforms: [.macOS(.v10_13)],
@@ -22,10 +28,14 @@ let package = Package(
     targets: [
         .target(name: "PlatformServices"),
         .target(name: "PlatformLinux", dependencies: ["PlatformServices"]),
-        .target(name: "PlatformWindows", dependencies: ["PlatformServices"]),
+        windows,
         .target(name: "IsolatedServiceFixtures", path: "Tests/IsolatedServiceFixtures"),
         .testTarget(name: "PlatformServicesTests", dependencies: ["IsolatedServiceFixtures", "PlatformServices"]),
         .testTarget(name: "PlatformLinuxTests", dependencies: ["PlatformLinux", "PlatformServices"], exclude: ["Fixtures"]),
         .testTarget(name: "PlatformWindowsTests", dependencies: ["PlatformServices", "PlatformWindows"]),
     ]
 )
+
+#if os(Windows)
+package.targets.append(.target(name: "CWindowsAudio", linkerSettings: [.linkedLibrary("ole32")]))
+#endif

@@ -4,6 +4,9 @@ import PlatformServices
 #if os(Windows)
 import WinSDK
 #endif
+#if WINDOWS_CALL_AUDIO
+import CWindowsAudio
+#endif
 
 public protocol WindowsCaptureRegistry: AnyObject {
     func subkeyNames(at path: String) -> [String]
@@ -11,10 +14,12 @@ public protocol WindowsCaptureRegistry: AnyObject {
     func dwordValue(_ name: String, at path: String) -> UInt32?
     func binaryValue(_ name: String, at path: String) -> Data?
     func defaultWaveName(capture: Bool) -> String?
+    func defaultCommunicationsID(capture: Bool) -> String?
 }
 
 public extension WindowsCaptureRegistry {
     func defaultWaveName(capture: Bool) -> String? { nil }
+    func defaultCommunicationsID(capture: Bool) -> String? { nil }
 }
 
 private struct WindowsRoleRank: Equatable, Comparable {
@@ -82,9 +87,21 @@ public final class WindowsRegistryCaptureSource: WindowsCaptureSource {
     }
 
     public func communicationsEndpoint(_ flow: WindowsAudioFlow) -> String? {
+        selection(flow).id
+    }
+
+    func selection(_ flow: WindowsAudioFlow) -> (devices: [WindowsAudioEndpoint], id: String?) {
         let endpoints = rankedEndpoints(flow)
+        return (endpoints.map(\.endpoint), preferredID(flow, in: endpoints))
+    }
+
+    private func preferredID(_ flow: WindowsAudioFlow, in endpoints: [RankedAudioEndpoint]) -> String? {
         guard !endpoints.isEmpty else { return nil }
         let capture = flow == .capture
+        if let id = registry.defaultCommunicationsID(capture: capture) {
+            let key = id.utf8.allSatisfy { $0 < 128 } ? id.lowercased() : ""
+            return endpoints.first { $0.endpoint.id == key }?.endpoint.id ?? endpoints.first?.endpoint.id
+        }
         if let waveName = Self.cleanText(registry.defaultWaveName(capture: capture)) {
             let exact = endpoints.filter { $0.endpoint.name == waveName }
             if let best = Self.highestRanked(in: exact) { return best.endpoint.id }
@@ -349,7 +366,17 @@ private final class EmptyWindowsCaptureRegistry: WindowsCaptureRegistry {
 }
 
 #if os(Windows)
-private final class SystemWindowsCaptureRegistry: WindowsCaptureRegistry {
+final class SystemWindowsCaptureRegistry: WindowsCaptureRegistry {
+    #if WINDOWS_CALL_AUDIO
+    func defaultCommunicationsID(capture: Bool) -> String? {
+        var units = [UInt16](repeating: 0, count: 512)
+        let capacity = Int32(units.count)
+        let count = WindowsCallDeviceID(capture ? 1 : 0, &units, capacity)
+        guard count >= 0 else { return nil }
+        return String(decoding: units.prefix(Int(count)), as: UTF16.self)
+    }
+    #endif
+
     private static let maximumValueBytes = 65_536
     private static let access: REGSAM = REGSAM(KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS | KEY_WOW64_64KEY)
 
