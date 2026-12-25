@@ -1,0 +1,62 @@
+name: Check integrated Windows call devices
+
+'on':
+  push:
+    branches: [expl9dE/check-windows-call-integration]
+
+permissions: {}
+
+jobs:
+  package:
+    if: github.repository == 'expl9dE/telegram-macos'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Fetch the public package and test resources
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing push SHA' }
+          git init --quiet .
+          git config core.longpaths true
+          git config core.autocrlf false
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          git sparse-checkout set --no-cone '/call-check/' '/packages/PlatformServices/' '/packages/SwiftMath/Sources/SwiftMath/Resources/'
+          git fetch --no-tags --filter=blob:none --depth=1 origin $env:GITHUB_SHA
+          git checkout --detach FETCH_HEAD
+          $head = git rev-parse HEAD
+          if ($head -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          Write-Host "Testing $head on $([Environment]::OSVersion.VersionString)"
+          if (!(Test-Path packages/SwiftMath/Sources/SwiftMath/Resources/latinmodern-math.otf -PathType Leaf)) { throw 'Missing test font' }
+
+      - name: Install Swift 6.4.4 for Windows x64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe'
+          $sha = 'EAD2FD8269437D2FBB993F076F05D04824A93B685F0D290D0CEDF4C35A51A525'
+          $installer = Join-Path $env:RUNNER_TEMP 'swift-6.4.4.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $sha) { throw 'Swift installer checksum mismatch' }
+          $process = Start-Process $installer -ArgumentList '-quiet', '-norestart' -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Swift installation failed with $($process.ExitCode)" }
+
+      - name: Build and test PlatformServices
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
+          foreach ($key in 'DEVELOPER_DIR', 'SDKROOT', 'SWIFTSDKROOT', 'SWIFT_TOOLCHAIN') {
+            $value = [Environment]::GetEnvironmentVariable($key, 'User')
+            if (!$value) { $value = [Environment]::GetEnvironmentVariable($key, 'Machine') }
+            if ($value) { [Environment]::SetEnvironmentVariable($key, $value, 'Process') }
+          }
+          $version = swift --version | Out-String
+          Write-Host $version
+          if ($version -notmatch 'Swift version 6\.4\.4\b' -or $version -notmatch 'Target: x86_64-.*windows') { throw 'Unexpected Swift version or target' }
+          $python = Get-ChildItem -Path "$env:RUNNER_TOOL_CACHE\Python\3.*\x64\python.exe" -File | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$python) { throw 'Missing runner Python' }
+          & $python.FullName -I -B --version
+          & $python.FullName -I -B call-check/check.py
