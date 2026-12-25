@@ -12,16 +12,18 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 145
     steps:
-      - name: Check the short Swift toolchain selection and all three native call probes
+      - name: Check the short Swift selection and direct MSVC build with ccache on PATH
         shell: python -I -u {0}
         run: |
           from collections import deque
           from contextlib import chdir
           from pathlib import Path
-          import hashlib, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
+          import hashlib, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
 
-          BASE = "10d6bc5ffefc57380e4f3fd02c701242de1c7fc5"
+          BASE = "0ccf882c5a94a7f2bbd3c86317c48725d595e0be"
           IOS = "d97259c9d03100d284a1a1fe1da3428795872cfc"
+          CCACHE = "https://github.com/ccache/ccache/releases/download/v4.9.1/ccache-4.9.1-windows-x86_64.zip"
+          CCACHE_SHA256 = "acd4d2e8280cb646d5903bc5ff1935212f6e103bfbadf1b8fb71eb1a5ffdb96e"
           SWIFT = "https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe"
           MESON = "https://files.pythonhosted.org/packages/9c/d5/582789135863eec7c8c1fa31fbde401b3d5d82dbbb4a0973351a1698f738/meson-1.10.1-py3-none-any.whl"
           MAKE = "https://repo.msys2.org/msys/x86_64/make-4.4.1-3-x86_64.pkg.tar.zst"
@@ -180,6 +182,19 @@ jobs:
                     "            visual.assert_not_called()\n\n    def test_prefers_swift_clang_over_visual_studio(self):\n        studio, swift = self.folder / \"Visual Studio\", self.folder / \"Swift\"\n        for folder, tool in ((studio, \"cl\"), (swift, \"swiftc\")):\n            folder.mkdir()\n            for name in (tool, \"clang\", \"clang-cl\"):\n                (folder / (name + (\".exe\" if os.name == \"nt\" else \"\"))).touch(mode=0o755)\n        path = calls_windows.swift_first(f\"{studio}{os.pathsep}{swift}\")\n        for name in (\"clang\", \"clang-cl\", \"cl\"):\n            self.assertEqual(Path(shutil.which(name, path=path)).parent, studio if name == \"cl\" else swift)\n\n    def test_selects_zlib_for_the_requested_architecture(self):\n        clang = self.folder / \"Toolchains/Swift/usr/bin/clang.exe\"\n"),
               )),
           )
+          CACHE_EDITS = {
+              "core-xprojects/calls/calls_windows.py": (
+                  "420b13ff04523c0b90d4b1c2be40de364d4d190d1456784515ccac6a953037e6",
+                  "-DZLIB_INCLUDE_DIR={zlib} -DTDUTILS_MIME_TYPE=OFF\"",
+                  "-DZLIB_INCLUDE_DIR={zlib} -DTDUTILS_MIME_TYPE=OFF -DCCACHE_FOUND=OFF\"",
+              ),
+              "core-xprojects/calls/test_calls_windows.py": (
+                  "f37a1099ead542642a139971925ab55a233fbeae0e2067faccc2ec9037f6efac",
+                  "    def test_objects_of_openssl_are_built_in_parts(self):",
+                  "    def test_tdlib_uses_msvc_directly_even_with_ccache_on_the_path(self):\n        for options in ({}, {\"arch\": \"x64\"}, {\"arch\": \"arm64\"}):\n            with self.subTest(options=options):\n                configure = next(calls_windows.commands(\"tde2e\", self.folder, self.known() | options))[0]\n                self.assertEqual([arg for arg in configure if arg.startswith(\"-DCCACHE_FOUND\")], [\"-DCCACHE_FOUND=OFF\"])\n                self.assertIn(\"-DCMAKE_C_COMPILER=cl\", configure)\n                self.assertIn(\"-DCMAKE_CXX_COMPILER=cl\", configure)\n\n    def test_objects_of_openssl_are_built_in_parts(self):",
+              ),
+          }
+          TD_TEST = "test_tdlib_uses_msvc_directly_even_with_ccache_on_the_path"
           TEST = "test_prefers_swift_clang_over_visual_studio"
 
           def apply_candidate(source):
@@ -192,11 +207,14 @@ jobs:
                   for anchor, edit in changes:
                       require(data.count(anchor.encode()) == 1, "Wrong anchor " + name)
                       data = data.replace(anchor.encode(), edit.encode())
-                  updates[path] = data
-                  require(hashlib.sha256(updates[path]).hexdigest() == new, "Wrong edit " + name)
+                  require(hashlib.sha256(data).hexdigest() == new, "Wrong intermediate " + name)
+                  digest, anchor, edit = CACHE_EDITS[name]
+                  require(data.count(anchor.encode()) == 1, "Wrong TDLib anchor " + name)
+                  updates[path] = data.replace(anchor.encode(), edit.encode())
+                  require(hashlib.sha256(updates[path]).hexdigest() == digest, "Wrong edit " + name)
               for path, data in updates.items():
                   path.write_bytes(data)
-              for name, _, new, _ in CHANGES:
+              for name, (new, _, _) in CACHE_EDITS.items():
                   require(hashlib.sha256((source / name).read_bytes()).hexdigest() == new, "Wrong output " + name)
                   print(name, new)
 
@@ -207,16 +225,16 @@ jobs:
                                       encoding="utf-8", errors="replace")
               names = re.findall(r"^(test_\w+) \(test_calls_windows\.CallsWindowsTests\.\1\) \.\.\. ok\s*$", result.stdout, re.M)
               require(result.returncode == 0 and result.stdout.rstrip().endswith("\nOK") and
-                      re.search(r"^Ran 23 tests in ", result.stdout, re.M) and len(names) == len(set(names)) == 23 and TEST in names,
+                      re.search(r"^Ran 24 tests in ", result.stdout, re.M) and len(names) == len(set(names)) == 24 and
+                      TEST in names and TD_TEST in names,
                       "Incomplete Windows recipe tests")
-              print("23/23 recipe tests passed, including", TEST)
+              print("24/24 recipe tests passed, including", TEST, TD_TEST)
 
           def compiler_paths(path):
               def locate(name):
                   found = shutil.which(name, path=path)
                   require(found, "Tool not found: " + name)
                   return Path(found).resolve(strict=True)
-              require(not shutil.which("ccache", path=path), "Unexpected ccache on build PATH")
               return {name: locate(name) for name in ("cl", "git", "sh", "perl", "clang", "clang-cl")}
 
           def verify_selection(studio, original, chosen, swift, library):
@@ -233,7 +251,26 @@ jobs:
                   match = re.search(r"\bclang version ([0-9.]+)", version)
                   require(match and re.search(r"Target: x86_64-\S*-windows-msvc", version), "Wrong compiler or target: " + name)
                   print(name, match[1], "x64")
-              print("Both Swift compilers, x86_64 SDK zlib, unchanged MSVC cl and Git tools. No ccache.")
+              print("Both Swift compilers, x86_64 SDK zlib, unchanged MSVC cl and Git tools.")
+
+          TDTL = ("config", "core", "file_outputer", "file_utils", "generate", "outputer", "string_outputer", "writer")
+
+          def verify_commands(folder):
+              result = subprocess.run(["ninja", "-C", folder, "-t", "commands", "tdtl"], stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+              require(result.returncode == 0, "Cannot inspect Ninja tdtl commands")
+              text = result.stdout.lower().replace("\\", "/")
+              require("ccache" not in text, "Unexpected ccache in tdtl commands")
+              compiled, archives = [], 0
+              for line in text.splitlines():
+                  if re.search(r'(?:^|[/\s"])cl(?:\.exe)?(?=["\s]|$)', line):
+                      objects = re.findall(r'/tl_(\w+)\.cpp\.obj\b', line)
+                      require(len(objects) == 1, "Incomplete tdtl compile command")
+                      compiled.append(objects[0])
+                  if re.search(r'(?:^|[/:\s"])tdtl\.lib\b', line):
+                      archives += 1
+              require(sorted(compiled) == sorted(TDTL) and archives == 1, "Incomplete tdtl compiler or archive commands")
+              print("Ninja tdtl commands checked: eight named objects and one archive, no ccache.")
 
           def verify_build(output, chosen, library):
               check_files([output / "build/calls" / (name + ".exe") for name in ("probe", "engine_probe", "group_probe")])
@@ -241,9 +278,55 @@ jobs:
                   cache = (output / "build" / recipe / "CMakeCache.txt").read_text(encoding="utf-8")
                   match = re.search(r"^CMAKE_CXX_COMPILER:[^=]+=(.+)$", cache, re.M)
                   require(match and Path(match[1]).resolve(strict=True) == chosen[compiler], "Wrong CMake compiler: " + recipe)
+                  if recipe == "tde2e/build":
+                      cc = re.findall(r"^CMAKE_C_COMPILER:[^=]+=(.+)$", cache, re.M)
+                      require(len(cc) == 1 and Path(cc[0]).resolve(strict=True) == chosen["cl"], "Wrong C compiler in tde2e")
+                      require(re.findall(r"^CCACHE_FOUND:[^=\n]+=(.*)$", cache, re.M) == ["OFF"], "TDLib cache setting is not OFF")
+              verify_commands(output / "build/tde2e/build")
               copied = output / "lib/zlibstatic.lib"
               require(copied.read_bytes() == library.read_bytes(), "Wrong zlib in output")
-              print("CMake selected Swift clang-cl for calls and MSVC cl for tde2e. Staged zlib matches the selected SDK.")
+              print("CMake selected Swift clang-cl for calls and MSVC cl for tde2e with CCACHE_FOUND=OFF. Staged zlib matches the selected SDK.")
+
+          def stage_cache(root):
+              folder = root / "ccache-bin"
+              folder.mkdir()
+              package = fetch(CCACHE, "d0836518cfdb74cc765a6bc6c353009367d8fc15dbbec4899ebdbeb750a07f77", root / "ccache.zip")
+              require(package.stat().st_size == 1647670, "Unexpected ccache archive size")
+              with zipfile.ZipFile(package) as archive:
+                  name = "ccache-4.9.1-windows-x86_64/ccache.exe"
+                  require(archive.namelist().count(name) == 1, "Missing or duplicate ccache")
+                  member = archive.getinfo(name)
+                  require(stat.S_ISREG(member.external_attr >> 16) and member.file_size == 3791360, "Bad ccache member")
+                  data = archive.read(member)
+              require(hashlib.sha256(data).hexdigest() == CCACHE_SHA256, "Bad ccache binary")
+              program = folder / "ccache.exe"
+              with program.open("xb") as target:
+                  target.write(data)
+              return program
+
+          def check_cache(vs, initial, environment, program):
+              version = vs.get("VISUALSTUDIOVERSION", "")
+              require(re.fullmatch(r"17(?:\.\d+)+", version), "Expected Visual Studio 2022")
+              for path in (os.environ["PATH"], initial, environment["PATH"]):
+                  found = shutil.which("ccache", path=path)
+                  require(found and Path(found).resolve() == program, "Missing or unexpected ccache on PATH")
+              require(not program.is_symlink() and program.is_file() and
+                      hashlib.sha256(program.read_bytes()).hexdigest() == CCACHE_SHA256, "Replaced ccache binary")
+              status = subprocess.run([program, "--version"], env=environment, stdin=subprocess.DEVNULL,
+                                      capture_output=True, encoding="utf-8", errors="replace")
+              require(status.returncode == 0 and status.stdout.splitlines()[:1] == ["ccache version 4.9.1"], "Cannot verify ccache")
+              print("Visual Studio", version, "ccache on build PATH 4.9.1")
+
+          def build_with_cache(source, engine, calls, program):
+              previous = os.environ["PATH"]
+              try:
+                  os.environ["PATH"] = str(program.parent) + os.pathsep + previous
+                  with chdir(source):
+                      chosen, library = toolchain_versions(source, engine, calls, program)
+                      native_calls(source, calls)
+                      verify_build(calls / "x64", chosen, library)
+              finally:
+                  os.environ["PATH"] = previous
 
           def check_files(paths):
               for path in paths:
@@ -251,8 +334,7 @@ jobs:
 
           def check_tdtl(output):
               folder = output / "build/tde2e/build/tdtl"
-              names = ("config", "core", "file_outputer", "file_utils", "generate", "outputer", "string_outputer", "writer")
-              check_files([folder / "CMakeFiles/tdtl.dir/td/tl" / ("tl_" + name + ".cpp.obj") for name in names])
+              check_files([folder / "CMakeFiles/tdtl.dir/td/tl" / ("tl_" + name + ".cpp.obj") for name in TDTL])
               check_files([folder / "tdtl.lib", output / "lib/tde2e.lib", output / "lib/tdutils.lib"])
               print("Eight tdtl objects, tdtl.lib, tde2e.lib and tdutils.lib present")
 
@@ -272,7 +354,7 @@ jobs:
               check_files([output / "lib" / (name + suffix) for name in ("call_engine", "call_parts") for suffix in (".dll", ".lib")])
               print("Both DLLs and import libraries present. Native probe, engine_probe and group_probe passed.")
 
-          def toolchain_versions(source, engine, calls):
+          def toolchain_versions(source, engine, calls, program):
               sys.path.insert(0, str(source / "core-xprojects/calls"))
               sys.path.insert(0, str(source / "tools/engine"))
               from calls_windows import visual_studio, clean_environment, swift_first, zlib
@@ -280,12 +362,14 @@ jobs:
               vs = visual_studio("x64")
               require(re.fullmatch(r"17(?:\.\d+)+", vs.get("VISUALSTUDIOVERSION", "")), "Expected Visual Studio 2022")
               check_vpx_deps(source, vs)
+              require(vs.get("VCTOOLSVERSION", "").startswith("14.44."), "Expected MSVC 14.44")
               for key in ("VCTOOLSVERSION", "WINDOWSSDKVERSION"):
                   number = vs.get(key, "").rstrip("\\/")
                   require(re.fullmatch(r"[0-9.]+", number), "Missing SDK version: " + key)
                   print(key, number)
               with chdir(source):
-                  initial = clean_environment(calls / "x64", vs)["PATH"]
+                  environment = clean_environment(calls / "x64", vs)
+                  initial = environment["PATH"]
                   original = compiler_paths(initial)
                   path = swift_first(initial)
                   chosen = compiler_paths(path)
@@ -296,6 +380,7 @@ jobs:
                   verify_selection(Path(vs["VSINSTALLDIR"]).resolve(strict=True), original, chosen, swift, library)
               for name in ("lean", "flatc"):
                   print(name, checked_version(tool(name, engine / "cache"), VERSIONS[name]))
+              check_cache(vs, initial, environment | {"PATH": path}, program)
               return chosen, library
 
           def install(folder):
@@ -365,13 +450,11 @@ jobs:
               unit_tests(source)
               print("Staging engine")
               run(sys.executable, "-B", "tools/engine/stage.py", engine, cwd=source)
-              chosen, library = toolchain_versions(source, engine, calls)
               print("Building client_native")
               run("cargo", "build", "--release", "--locked", "--manifest-path", "native/Cargo.toml", cwd=engine)
               check_files([engine / "native/target/release/client_native.lib"])
               print("Building x64 calls and running the native probes")
-              native_calls(source, calls)
-              verify_build(calls / "x64", chosen, library)
+              build_with_cache(source, engine, calls, stage_cache(root))
               print("Calls prerequisites only. StoriesUI was not tested.")
 
           if __name__ == "__main__":
