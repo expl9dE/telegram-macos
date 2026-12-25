@@ -12,18 +12,16 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 145
     steps:
-      - name: Test the MSVC change with pinned ccache 4.9.1 and run all three native call probes
+      - name: Verify Swift clang, SDK selection and all three native call probes
         shell: python -I -u {0}
         run: |
           from collections import deque
           from contextlib import chdir
           from pathlib import Path
-          import hashlib, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
+          import hashlib, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
 
-          BASE = "67c1e00d47af231320e40dc78942f5d0d11cc468"
+          BASE = "10d6bc5ffefc57380e4f3fd02c701242de1c7fc5"
           IOS = "d97259c9d03100d284a1a1fe1da3428795872cfc"
-          CCACHE = "https://github.com/ccache/ccache/releases/download/v4.9.1/ccache-4.9.1-windows-x86_64.zip"
-          CCACHE_SHA256 = "acd4d2e8280cb646d5903bc5ff1935212f6e103bfbadf1b8fb71eb1a5ffdb96e"
           SWIFT = "https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe"
           MESON = "https://files.pythonhosted.org/packages/9c/d5/582789135863eec7c8c1fa31fbde401b3d5d82dbbb4a0973351a1698f738/meson-1.10.1-py3-none-any.whl"
           MAKE = "https://repo.msys2.org/msys/x86_64/make-4.4.1-3-x86_64.pkg.tar.zst"
@@ -165,29 +163,42 @@ jobs:
           CHANGES = (
               ("core-xprojects/calls/calls_windows.py",
                "7cc35f3b729192975a54adcf4321d5b042f63f9bed30cb0967cd06e8e0dd6a20",
-               "14a3ec0c73a30d8fd58ded71f9af00b3a6de130b5972587f71a1e00fb32dd53c",
-               "-DZLIB_INCLUDE_DIR={zlib} -DTDUTILS_MIME_TYPE=OFF\"",
-               "-DZLIB_INCLUDE_DIR={zlib} -DTDUTILS_MIME_TYPE=OFF -DCCACHE_FOUND=OFF\""),
+               "38c9fe535f6a685a4e957a04046e5edd63507689cc1a5694efc9799e99e21c83", (
+                   ("\n\ndef zlib(path, arch=\"x64\"):\n    compiler = Path(shutil.which(\"clang\", path=path)).resolve()\n",
+                    "\n\ndef x64_path(path):\n    folders = []\n    quoted = False\n    for entry in os.environ.get(\"PATH\", \"\").split(os.pathsep):\n        if '\"' in entry or quoted:\n            if entry.count('\"') % 2:\n                quoted = not quoted\n            continue\n        folder = Path(entry)\n        if folder.is_absolute() and (folder / \"swiftc.exe\").is_file():\n            folders.append(folder)\n    clang = Path(shutil.which(\"clang\", path=path) or \"\")\n    driver = Path(shutil.which(\"clang-cl\", path=path) or \"\")\n    paired = clang.name.lower() == \"clang.exe\" and driver == clang.parent / \"clang-cl.exe\"\n    folder = clang.parent if paired and clang.parent in folders else next(iter(folders), None)\n    if not folder:\n        sys.exit(\"put the Swift for Windows toolchain on PATH before building x64 calls\")\n    try:\n        resolved = folder.resolve()\n        if os.pathsep in str(resolved) or resolved.samefile(Path.cwd().resolve()) or any(REPO.samefile(p) for p in (resolved, *resolved.parents)):\n            sys.exit(\"select a Swift toolchain outside the working directory and repository\")\n    except OSError as error:\n        sys.exit(f\"cannot verify the Swift toolchain directory: {error}\")\n    if any(not (folder / name).is_file() or (folder / name).resolve() != resolved / name for name in (\"swiftc.exe\", \"clang.exe\", \"clang-cl.exe\")):\n        sys.exit(\"use clang and clang-cl from the same Swift for Windows toolchain\")\n    def matches(search):\n        return all(Path(shutil.which(name, path=search) or \"\").resolve() == resolved / (name + \".exe\") for name in (\"clang\", \"clang-cl\"))\n    if matches(path):\n        return path\n    preferred = str(folder) + os.pathsep + path\n    if not matches(preferred):\n        sys.exit(\"cannot select Swift clang and clang-cl on PATH\")\n    for name in (\"cl\", \"link\", \"nmake\", \"git\", \"sh\", \"perl\", \"cmake\", \"ninja\", \"nasm\", \"make\", \"meson\"):\n        if shutil.which(name, path=preferred) != shutil.which(name, path=path):\n            sys.exit(f\"selecting Swift clang would change {name} on PATH\")\n    return preferred\n\n\ndef zlib(path, arch=\"x64\"):\n    compiler = Path(shutil.which(\"clang\", path=path)).resolve()\n"),
+                   ("    machine = \"aarch64\" if arch == \"arm64\" else \"x86_64\"\n    libraries = sorted(root.glob(f\"Platforms/*/Windows.platform/Developer/SDKs/Windows.sdk/usr/lib/swift_static/windows/{machine}/zlibstatic.lib\"))\n    if not libraries:\n        sys.exit(f\"no zlibstatic.lib below {root}: use the clang of Swift for Windows\")\n    return libraries[-1]\n",
+                    "    machine = \"aarch64\" if arch == \"arm64\" else \"x86_64\"\n    libraries = sorted(root.glob(f\"Platforms/*/Windows.platform/Developer/SDKs/Windows.sdk/usr/lib/swift_static/windows/{machine}/zlibstatic.lib\"))\n    if not libraries or not libraries[-1].is_file():\n        sys.exit(f\"no zlibstatic.lib below {root}: use the clang of Swift for Windows\")\n    return libraries[-1]\n"),
+                   ("        sys.exit(f\"{output} is there already: remove it or choose another folder\")\n    environment = clean_environment(output, visual_studio(arch, options.msvc_version) if options.msvc_version else visual_studio(arch))\n    os.environ[\"PATH\"] = environment[\"PATH\"]\n    check(environment[\"PATH\"], arch)\n    if arch == \"arm64\":\n        check_arm64_compilers(environment)\n    zlib_library = zlib(environment[\"PATH\"], arch) if arch == \"arm64\" else None\n    for name in (\"build/temporary\", \"lib\"):\n        (output / name).mkdir(parents=True)\n",
+                    "        sys.exit(f\"{output} is there already: remove it or choose another folder\")\n    environment = clean_environment(output, visual_studio(arch, options.msvc_version) if options.msvc_version else visual_studio(arch))\n    if arch == \"x64\":\n        environment[\"PATH\"] = x64_path(environment[\"PATH\"])\n        zlib_library = zlib(environment[\"PATH\"], arch)\n    os.environ[\"PATH\"] = environment[\"PATH\"]\n    check(environment[\"PATH\"], arch)\n    if arch == \"arm64\":\n        check_arm64_compilers(environment)\n        zlib_library = zlib(environment[\"PATH\"], arch)\n    for name in (\"build/temporary\", \"lib\"):\n        (output / name).mkdir(parents=True)\n"),
+                   ("        build(name, output, known, environment)\n        print(f\"{name} is ready after {time.monotonic() - started:.0f} s\", flush=True)\n    shutil.copy(zlib_library or zlib(environment[\"PATH\"], arch), output / \"lib\")\n    prepare(output / \"sources\", environment)\n    copy_headers(output)\n",
+                    "        build(name, output, known, environment)\n        print(f\"{name} is ready after {time.monotonic() - started:.0f} s\", flush=True)\n    shutil.copy(zlib_library, output / \"lib\")\n    prepare(output / \"sources\", environment)\n    copy_headers(output)\n"),
+              )),
               ("core-xprojects/calls/test_calls_windows.py",
                "5119e4dcc0c026996be9a7668308da356f0db0964838917f0c2af6a4b6bf5f11",
-               "0c72e029b72a62d66c64bc0b687b4d02518feda5e04054e23e342e9b1f386887",
-               "    def test_objects_of_openssl_are_built_in_parts(self):",
-               "    def test_tdlib_uses_msvc_directly_even_with_ccache_on_the_path(self):\n        for options in ({}, {\"arch\": \"x64\"}, {\"arch\": \"arm64\"}):\n            with self.subTest(options=options):\n                configure = next(calls_windows.commands(\"tde2e\", self.folder, self.known() | options))[0]\n                self.assertEqual([arg for arg in configure if arg.startswith(\"-DCCACHE_FOUND\")], [\"-DCCACHE_FOUND=OFF\"])\n                self.assertIn(\"-DCMAKE_C_COMPILER=cl\", configure)\n                self.assertIn(\"-DCMAKE_CXX_COMPILER=cl\", configure)\n\n    def test_objects_of_openssl_are_built_in_parts(self):"),
+               "61b47d20a6bb1a77566c20a4d5dd918370e89e134956de5265d3b2961d3b978d", (
+                   ("import re\nimport subprocess\nimport sys\nimport tempfile\nimport unittest\nfrom pathlib import Path\nfrom unittest.mock import patch\n",
+                    "import os\nimport re\nimport shutil\nimport subprocess\nimport sys\nimport tempfile\nimport unittest\nfrom contextlib import ExitStack\nfrom pathlib import Path\nfrom unittest.mock import patch\n"),
+                   ("            visual.assert_not_called()\n\n    def test_selects_zlib_for_the_requested_architecture(self):\n        clang = self.folder / \"Toolchains/Swift/usr/bin/clang.exe\"\n",
+                    "            visual.assert_not_called()\n\n    def test_x64_uses_the_swift_compilers_before_building(self):\n        swift = self.folder / \"Swift Tools/Toolchains/Swift/usr/bin\"\n        studio = self.folder / \"Visual Studio\"\n        sdk = self.folder / \"Swift Tools/Platforms\"\n        relative = \"Windows.platform/Developer/SDKs/Windows.sdk/usr/lib/swift_static/windows\"\n        for folder, tools in ((swift, [\"swiftc\", \"clang\", \"clang-cl\"]), (studio, [\"clang\", \"clang-cl\", \"git\", \"cl\", \"sh\", \"perl\"])):\n            folder.mkdir(parents=True)\n            for name in tools:\n                (folder / (name + \".exe\")).touch()\n        library = sdk / \"current\" / relative / \"x86_64/zlibstatic.lib\"\n        library.parent.mkdir(parents=True)\n        library.write_bytes(b\"x64\")\n        path = os.pathsep.join(map(str, (studio, swift)))\n\n        def which(name, path):\n            return next((str(tool) for entry in path.split(os.pathsep) if (tool := Path(entry, name + \".exe\")).is_file()), None)\n\n        def attempt(*args, original=str(swift), env=path, valid=False):\n            output = Path(tempfile.mkdtemp(dir=self.folder)) / (\"arm64\" if \"arm64\" in args else \"x64\")\n            with ExitStack() as stack:\n                stack.enter_context(patch.dict(os.environ, PATH=original))\n                stack.enter_context(patch.object(sys, \"platform\", \"win32\"))\n                stack.enter_context(patch.object(sys, \"argv\", [\"calls_windows.py\", str(output.parent), *args]))\n                stack.enter_context(patch.object(calls_windows.platform, \"machine\", return_value=\"ARM64\"))\n                stack.enter_context(patch.object(calls_windows.shutil, \"which\", side_effect=which))\n                stack.enter_context(patch.object(calls_windows, \"clean_environment\", return_value={\"PATH\": env}))\n                for name in (\"visual_studio\", \"check_arm64_image\", \"check_arm64_compilers\", \"prepare\", \"copy_headers\", \"build_calls\"):\n                    stack.enter_context(patch.object(calls_windows, name))\n                check = stack.enter_context(patch.object(calls_windows, \"check\"))\n                build = stack.enter_context(patch.object(calls_windows, \"build\"))\n                if not valid:\n                    with self.assertRaises(SystemExit):\n                        calls_windows.main()\n                    self.assertFalse(output.exists())\n                    build.assert_not_called()\n                    if \"arm64\" not in args:\n                        check.assert_not_called()\n                    return\n                calls_windows.main()\n                actual = check.call_args.args[0]\n                self.assertEqual(os.environ[\"PATH\"], actual)\n                self.assertEqual(build.call_args.args[3][\"PATH\"], actual)\n                for name in (\"clang\", \"clang-cl\"):\n                    self.assertEqual(Path(which(name, actual)).resolve(), (swift / (name + \".exe\")).resolve())\n                self.assertEqual((output / \"lib/zlibstatic.lib\").read_bytes(), b\"x64\")\n                shutil.rmtree(output)\n                return actual\n\n        attempt(valid=True)\n        working = os.pathsep.join(map(str, (swift, studio)))\n        self.assertEqual(attempt(\"--arch\", \"x64\", env=working, valid=True), working)\n        for name in (\"cl\", \"git\", \"sh\", \"perl\"):\n            collision = swift / (name + \".exe\")\n            collision.touch()\n            attempt()\n            collision.unlink()\n        for item in (swift, swift / \"clang.exe\"):\n            resolve = Path.resolve\n            with patch.object(Path, \"resolve\", lambda p, *a, **k: calls_windows.REPO / item.name if p == item else resolve(p, *a, **k)):\n                attempt()\n        for source in (\"\", \".\", \"relative\"):\n            attempt(original=source)\n        alias = self.folder / \"cwd\"\n        resolve = Path.resolve\n        with patch.object(Path, \"cwd\", return_value=alias), patch.object(Path, \"resolve\", lambda p, *a, **k: swift.resolve() if p == alias else resolve(p, *a, **k)):\n            with self.subTest(case=\"current directory through a junction\"):\n                attempt()\n        same = Path.samefile\n        def same_folder(left, right):\n            return {left, right} == {calls_windows.REPO, sdk.parent.resolve()} or same(left, right)\n        with patch.object(Path, \"samefile\", same_folder), self.subTest(case=\"repository alias\"):\n            attempt()\n        with patch.object(Path, \"samefile\", side_effect=OSError), self.subTest(case=\"inaccessible parent\"):\n            attempt()\n        if os.name == \"nt\":\n            with patch.object(calls_windows, \"REPO\", Path(\"//?/\" + sdk.parent.resolve().as_posix())):\n                attempt()\n        fragment = os.pathsep.join(['\"first', str(swift), 'last\"'])\n        for source in (fragment, fragment[:-1]):\n            with self.subTest(case=source):\n                attempt(original=source)\n        attempt(original=fragment + os.pathsep + str(swift), valid=True)\n        incomplete = self.folder / \"other\"\n        incomplete.mkdir()\n        (incomplete / \"swiftc.exe\").touch()\n        installs = os.pathsep.join(map(str, (incomplete, swift)))\n        attempt(original=installs)\n        (incomplete / \"clang-cl.exe\").touch()\n        with self.subTest(case=\"mixed compilers\"):\n            attempt(original=installs, env=installs)\n        self.assertEqual(attempt(original=installs, env=working, valid=True), working)\n        (swift / \"clang-cl.exe\").unlink()\n        attempt()\n        (swift / \"clang-cl.exe\").touch()\n        library.unlink()\n        arm = library.parent.parent / \"aarch64/zlibstatic.lib\"\n        arm.parent.mkdir()\n        arm.write_bytes(b\"arm\")\n        attempt()\n        arm.unlink()\n        for candidate in (library, arm):\n            candidate.mkdir()\n            old = sdk / \"before\" / candidate.relative_to(sdk / \"current\")\n            old.parent.mkdir(parents=True)\n            old.write_bytes(b\"old\")\n        attempt()\n        attempt(\"--arch\", \"arm64\", env=working)\n\n    def test_selects_zlib_for_the_requested_architecture(self):\n        clang = self.folder / \"Toolchains/Swift/usr/bin/clang.exe\"\n"),
+              )),
           )
-          TEST = "test_tdlib_uses_msvc_directly_even_with_ccache_on_the_path"
+          TEST = "test_x64_uses_the_swift_compilers_before_building"
 
           def apply_candidate(source):
               updates = {}
-              for name, old, new, anchor, edit in CHANGES:
+              for name, old, new, changes in CHANGES:
                   path = source / name
                   require(path.is_file() and not path.is_symlink() and path.resolve() == source.resolve() / name, "Bad source path")
                   data = path.read_bytes()
-                  require(hashlib.sha256(data).hexdigest() == old and data.count(anchor.encode()) == 1, "Wrong input " + name)
-                  updates[path] = data.replace(anchor.encode(), edit.encode())
+                  require(hashlib.sha256(data).hexdigest() == old, "Wrong input " + name)
+                  for anchor, edit in changes:
+                      require(data.count(anchor.encode()) == 1, "Wrong anchor " + name)
+                      data = data.replace(anchor.encode(), edit.encode())
+                  updates[path] = data
                   require(hashlib.sha256(updates[path]).hexdigest() == new, "Wrong edit " + name)
               for path, data in updates.items():
                   path.write_bytes(data)
-              for name, _, new, _, _ in CHANGES:
+              for name, _, new, _ in CHANGES:
                   require(hashlib.sha256((source / name).read_bytes()).hexdigest() == new, "Wrong output " + name)
                   print(name, new)
 
@@ -202,47 +213,39 @@ jobs:
                       "Incomplete Windows recipe tests")
               print("23/23 recipe tests passed, including", TEST)
 
-          def stage_cache(root):
-              folder = root / "ccache-bin"
-              folder.mkdir()
-              package = fetch(CCACHE, "d0836518cfdb74cc765a6bc6c353009367d8fc15dbbec4899ebdbeb750a07f77", root / "ccache.zip")
-              require(package.stat().st_size == 1647670, "Unexpected ccache archive size")
-              with zipfile.ZipFile(package) as archive:
-                  name = "ccache-4.9.1-windows-x86_64/ccache.exe"
-                  require(archive.namelist().count(name) == 1, "Missing or duplicate ccache")
-                  member = archive.getinfo(name)
-                  require(stat.S_ISREG(member.external_attr >> 16) and member.file_size == 3791360, "Bad ccache member")
-                  data = archive.read(member)
-              require(hashlib.sha256(data).hexdigest() == CCACHE_SHA256, "Bad ccache binary")
-              program = folder / "ccache.exe"
-              with program.open("xb") as target:
-                  target.write(data)
-              return program
+          def compiler_paths(path):
+              def locate(name):
+                  found = shutil.which(name, path=path)
+                  require(found, "Tool not found: " + name)
+                  return Path(found).resolve(strict=True)
+              require(not shutil.which("ccache", path=path), "Unexpected ccache on build PATH")
+              return {name: locate(name) for name in ("cl", "git", "sh", "perl", "clang", "clang-cl")}
 
-          def check_cache(vs, environment, program):
-              version = vs.get("VISUALSTUDIOVERSION", "")
-              require(re.fullmatch(r"17(?:\.\d+)+", version), "Expected Visual Studio 2022")
-              for path in (os.environ["PATH"], environment["PATH"]):
-                  found = shutil.which("ccache", path=path)
-                  require(found and Path(found).resolve() == program, "Missing or unexpected ccache on PATH")
-              require(not program.is_symlink() and program.is_file() and
-                      hashlib.sha256(program.read_bytes()).hexdigest() == CCACHE_SHA256, "Replaced ccache binary")
-              status = subprocess.run([program, "--version"], env=environment, stdin=subprocess.DEVNULL,
-                                      capture_output=True, encoding="utf-8", errors="replace")
-              require(status.returncode == 0 and status.stdout.splitlines()[:1] == ["ccache version 4.9.1"], "Cannot verify ccache")
-              print("Visual Studio", version, "ccache on build PATH 4.9.1")
+          def verify_selection(studio, original, chosen, swift, library):
+              for name in ("cl", "git", "sh", "perl"):
+                  require(original[name] == chosen[name], "Replaced tool: " + name)
+              require(original["clang"].is_relative_to(studio) and original["clang"] != chosen["clang"],
+                      "Visual Studio did not shadow Swift clang")
+              for name in ("clang", "clang-cl"):
+                  require(chosen[name] == swift / (name + ".exe"), "Wrong Swift tool: " + name)
+              require(library.name == "zlibstatic.lib" and library.parent.name == "x86_64", "Wrong Swift zlib architecture")
+              check_files([library])
+              for name, tool in (("VS clang", original["clang"]), ("Swift clang", chosen["clang"]), ("Swift clang-cl", chosen["clang-cl"])):
+                  version = run(tool, "--version")
+                  match = re.search(r"\bclang version ([0-9.]+)", version)
+                  require(match and re.search(r"Target: x86_64-\S*-windows-msvc", version), "Wrong compiler or target: " + name)
+                  print(name, match[1], "x64")
+              print("Both Swift compilers, x86_64 SDK zlib, unchanged MSVC cl and Git tools. No ccache.")
 
-          def build_with_cache(source, calls, program):
-              from calls_windows import visual_studio, clean_environment
-              original = os.environ["PATH"]
-              try:
-                  os.environ["PATH"] = str(program.parent) + os.pathsep + original
-                  with chdir(source):
-                      vs = visual_studio("x64")
-                      check_cache(vs, clean_environment(calls / "x64", vs), program)
-                      native_calls(source, calls)
-              finally:
-                  os.environ["PATH"] = original
+          def verify_build(output, chosen, library):
+              check_files([output / "build/calls" / (name + ".exe") for name in ("probe", "engine_probe", "group_probe")])
+              for recipe, compiler in (("calls", "clang-cl"), ("tde2e/build", "cl")):
+                  cache = (output / "build" / recipe / "CMakeCache.txt").read_text(encoding="utf-8")
+                  match = re.search(r"^CMAKE_CXX_COMPILER:[^=]+=(.+)$", cache, re.M)
+                  require(match and Path(match[1]).resolve(strict=True) == chosen[compiler], "Wrong CMake compiler: " + recipe)
+              copied = output / "lib/zlibstatic.lib"
+              require(copied.read_bytes() == library.read_bytes(), "Wrong zlib in output")
+              print("CMake selected Swift clang-cl for calls and MSVC cl for tde2e. Staged zlib matches the selected SDK.")
 
           def check_files(paths):
               for path in paths:
@@ -271,10 +274,10 @@ jobs:
               check_files([output / "lib" / (name + suffix) for name in ("call_engine", "call_parts") for suffix in (".dll", ".lib")])
               print("Both DLLs and import libraries present. Native probe, engine_probe and group_probe passed.")
 
-          def toolchain_versions(source, engine):
+          def toolchain_versions(source, engine, calls):
               sys.path.insert(0, str(source / "core-xprojects/calls"))
               sys.path.insert(0, str(source / "tools/engine"))
-              from calls_windows import visual_studio
+              from calls_windows import visual_studio, clean_environment, x64_path, zlib
               from generated import tool, VERSIONS
               vs = visual_studio("x64")
               require(re.fullmatch(r"17(?:\.\d+)+", vs.get("VISUALSTUDIOVERSION", "")), "Expected Visual Studio 2022")
@@ -283,11 +286,19 @@ jobs:
                   number = vs.get(key, "").rstrip("\\/")
                   require(re.fullmatch(r"[0-9.]+", number), "Missing SDK version: " + key)
                   print(key, number)
-              clang = shutil.which("clang", path=vs["PATH"])
-              require(clang, "Swift clang absent")
-              log(run(clang, "--version").splitlines()[0])
+              with chdir(source):
+                  initial = clean_environment(calls / "x64", vs)["PATH"]
+                  original = compiler_paths(initial)
+                  path = x64_path(initial)
+                  chosen = compiler_paths(path)
+                  swiftc = shutil.which("swiftc")
+                  require(swiftc, "Missing swiftc")
+                  swift = Path(swiftc).resolve(strict=True).parent
+                  library = zlib(path, "x64")
+                  verify_selection(Path(vs["VSINSTALLDIR"]).resolve(strict=True), original, chosen, swift, library)
               for name in ("lean", "flatc"):
                   print(name, checked_version(tool(name, engine / "cache"), VERSIONS[name]))
+              return chosen, library
 
           def install(folder):
               import winreg
@@ -356,12 +367,13 @@ jobs:
               unit_tests(source)
               print("Staging engine")
               run(sys.executable, "-B", "tools/engine/stage.py", engine, cwd=source)
-              toolchain_versions(source, engine)
+              chosen, library = toolchain_versions(source, engine, calls)
               print("Building client_native")
               run("cargo", "build", "--release", "--locked", "--manifest-path", "native/Cargo.toml", cwd=engine)
               check_files([engine / "native/target/release/client_native.lib"])
               print("Building x64 calls and running the native probes")
-              build_with_cache(source, calls, stage_cache(root))
+              native_calls(source, calls)
+              verify_build(calls / "x64", chosen, library)
               print("Calls prerequisites only. StoriesUI was not tested.")
 
           if __name__ == "__main__":
