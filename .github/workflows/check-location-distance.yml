@@ -1,0 +1,81 @@
+name: Check location distances
+
+'on':
+  push:
+    branches: [expl9dE/check-location-distance]
+
+permissions: {}
+
+jobs:
+  package:
+    if: github.repository == 'expl9dE/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Fetch the public packages and test tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing push SHA' }
+          git init --quiet .
+          git config core.longpaths true
+          git config core.autocrlf false
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          git sparse-checkout set --no-cone '/packages/PlatformServices/Sources/PlatformServices/' '/packages/PlatformServices/Tests/PlatformServicesTests/PlatformLocationTests.swift' '/packages/PlatformServices/Tests/PlatformServicesTests/SystemLanguageTests.swift'
+          git fetch --no-tags --filter=blob:none --depth=1 origin $env:GITHUB_SHA
+          git checkout --detach FETCH_HEAD
+          $head = git rev-parse HEAD
+          if ($head -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          $package = 'packages/PlatformServices'
+          @'
+          // swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(name: "PlatformServices", targets: [
+              .target(name: "PlatformServices"),
+              .testTarget(name: "PlatformServicesTests", dependencies: ["PlatformServices"])
+          ])
+          '@ | Set-Content -Encoding utf8NoBOM "$package/Package.swift"
+          Write-Host "Testing $head on $([Environment]::OSVersion.VersionString)"
+
+      - name: Run the location and system language suites
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $argsForTests = @("test", "--package-path", "packages/PlatformServices", "--jobs", "4", "--parallel", "--num-workers", "1", "--xunit-output", (Join-Path $PWD "results.xml"))
+          if ($IsWindows) {
+            $url = 'https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe'
+            $sha = 'EAD2FD8269437D2FBB993F076F05D04824A93B685F0D290D0CEDF4C35A51A525'
+            $installer = Join-Path $env:RUNNER_TEMP 'swift-6.4.4.exe'
+            Invoke-WebRequest -Uri $url -OutFile $installer
+            if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $sha) { throw 'Swift installer checksum mismatch' }
+            $process = Start-Process $installer -ArgumentList '-quiet', '-norestart' -PassThru -Wait
+            if ($process.ExitCode -ne 0) { throw "Swift installation failed with $($process.ExitCode)" }
+            $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
+            foreach ($key in 'DEVELOPER_DIR', 'SDKROOT', 'SWIFTSDKROOT', 'SWIFT_TOOLCHAIN') {
+              $value = [Environment]::GetEnvironmentVariable($key, 'User')
+              if (!$value) { $value = [Environment]::GetEnvironmentVariable($key, 'Machine') }
+              if ($value) { [Environment]::SetEnvironmentVariable($key, $value, 'Process') }
+            }
+            $version = swift --version | Out-String
+            Write-Host $version
+            if ($version -notmatch 'Swift version 6\.4\.4\b' -or $version -notmatch 'Target: x86_64-.*windows') { throw 'Unexpected Swift version or target' }
+            swift @argsForTests
+          } elseif ($IsLinux) {
+            $image = 'swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64'
+            docker pull --quiet $image
+            docker run --rm --network none --user "$(id -u):$(id -g)" --env HOME=/tmp --volume "${PWD}:${PWD}" --workdir "$PWD" $image swift @argsForTests
+          } else { throw 'Unexpected runner' }
+          if ($LASTEXITCODE -ne 0) { throw "Swift failed ($LASTEXITCODE)" }
+          [xml]$report = Get-Content -Raw results.xml
+          foreach ($case in 'testDistanceUnitsFollowTheRegionAndRoundAtTheMapBoundaries', 'testLocationDistanceUsesFullLocalUnits') {
+            $found = @($report.SelectNodes('//testcase') | Where-Object { $_.name -like "*$case*" })
+            if ($found.Count -ne 1 -or $found[0].SelectSingleNode('failure|error|skipped')) { throw "Missing or failed test $case" }
+            Write-Host "Passed $case"
+          }
