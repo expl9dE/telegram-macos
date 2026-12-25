@@ -97,7 +97,7 @@ jobs:
               git("remote", "add", "origin", "https://github.com/" + repo + ".git")
               if paths:
                   git("sparse-checkout", "set", "--no-cone", *["/" + item for item in paths])
-              git("fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin", commit)
+              git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--filter=blob:none", "origin", commit)
               require(git("rev-parse", "FETCH_HEAD") == commit, "Unexpected commit")
               git("checkout", "--quiet", "--detach", commit)
               require(git("rev-parse", "HEAD") == commit, "Unexpected checkout")
@@ -203,7 +203,7 @@ jobs:
               link(ios_git, "third-party/mtproto-engine", mt, "https://github.com/TelegramMessenger/mtproto-engine.git")
               link(ios_git, "third-party/td/td", "e894536b2f46caad93f997448d2daff9431b19dd", "https://github.com/tdlib/td")
               windows_media(source, git, ios_git)
-              ios_git("fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin", "52a7bbfe556a16a4d1f94b7f1f655c329ba38bf1")
+              ios_git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--filter=blob:none", "origin", "52a7bbfe556a16a4d1f94b7f1f655c329ba38bf1")
               require(ios_git("rev-parse", "52a7bbfe55^") == "8947c9971fd4c494aaa6b864a637ed14a07d5a4a", "SwiftTL revision differs")
               checkout(ios / "third-party/mtproto-engine", "TelegramMessenger/mtproto-engine", mt)
 
