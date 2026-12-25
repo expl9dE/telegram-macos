@@ -68,11 +68,17 @@ jobs:
                   ("could not find openssl", "OpenSSL not found"), ("could not find zlib", "zlib not found"),
                   ("not able to compile", "CMake compiler test failed"), ("cmake error", "CMake configuration error"),
                   ("ccache: error", "ccache failed"), ("ninja: error", "Ninja error"),
+                  ("could not find gperf", "gperf not found"), ("no sources given", "No sources for a CMake target"),
+                  ("cannot find source file", "Missing CMake source file"), ("is used as include directory", "Missing include path"),
+                  ("could not find cmake", "Missing CMake module"), ("set to notfound", "CMake variable not found"),
+                  ("unknown cmake command", "Unknown CMake command"), ("could not create named generator", "Generator missing"),
                   ("access is denied", "Access denied"), ("permission denied", "Permission denied"),
                   ("no such file", "Missing file"), ("out of memory", "Insufficient memory"),
               ):
                   if needle in output.lower():
                       print(label)
+              for match in re.finditer(r"^CMake Error at (CMakeLists\.txt|tdutils/CMakeLists\.txt|td/generate/CMakeLists\.txt|tdtl/CMakeLists\.txt):([0-9]{1,6})\b", output, re.M):
+                  print("CMake error location", match[1], match[2])
 
           def state(path):
               try:
@@ -156,7 +162,8 @@ jobs:
               params = {"arch": "x64", "jobs": 4, "output": root.as_posix(), "zlib": calls.WINDOWS.as_posix()}
               configure = next(calls.commands("tde2e", root, params))[0]
               config = [a for a in configure if not a.startswith(("-DOPENSSL_", "-DZLIB_"))]
-              print("Only tdtl. Image LLVM, normal CMake discovery of OpenSSL and zlib, no Swift installation.")
+              config += ["-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON", "-DTDUTILS_USE_EXTERNAL_DEPENDENCIES=OFF"]
+              print("Only tdtl. Image LLVM, no OpenSSL search or external tdutils dependencies, no Swift installation.")
               first = probe(calls, td, root, env, config, "A")
               second = probe(calls, td, root, env, config, "B")
               check(second == "built", "The direct build failed")
