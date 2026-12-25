@@ -1,0 +1,188 @@
+name: Check the MSVC build of tdtl with and without automatic ccache
+
+'on':
+  push:
+    branches: [expl9dE/check-tdtl-windows]
+
+permissions: {}
+
+jobs:
+  tdtl:
+    if: github.repository == 'expl9dE/telegram-macos'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Compare the same eight object files and their archive on Windows x64
+        shell: python -I -u {0}
+        run: |
+          from pathlib import Path
+          import os, re, shutil, stat, subprocess, sys, tempfile
+
+          BASE = "1afaf2c6b4a6c2e7cac10274288e67657db3cf88"
+          TD = "e894536b2f46caad93f997448d2daff9431b19dd"
+          NAMES = ("config", "core", "file_outputer", "file_utils", "generate", "outputer", "string_outputer", "writer")
+          OBJECTS = tuple("tdtl/CMakeFiles/tdtl.dir/td/tl/tl_" + n + ".cpp.obj" for n in NAMES)
+          LIB = "tdtl/tdtl.lib"
+
+          class Stop(Exception):
+              pass
+
+          def check(ok, reason):
+              if not ok:
+                  raise Stop(reason)
+
+          def invoke(command, cwd, env=None, building=False):
+              tool = shutil.which(command[0], path=env["PATH"] if env is not None else None)
+              check(tool, "Missing " + command[0])
+              result = subprocess.run([tool, *command[1:]], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+              if building:
+                  return result
+              if result.returncode:
+                  diagnostics(result.stdout)
+              check(result.returncode == 0, command[0] + " failed, exit " + str(result.returncode))
+              return result.stdout.strip()
+
+          def fetch(folder, repo, revision, sparse=False):
+              folder.mkdir()
+              def git(*args):
+                  return invoke(["git", *args], folder)
+              git("init", "--quiet")
+              git("config", "core.autocrlf", "false")
+              git("config", "core.longpaths", "true")
+              git("remote", "add", "origin", "https://github.com/" + repo + ".git")
+              if sparse:
+                  git("sparse-checkout", "set", "core-xprojects/calls")
+              git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--filter=blob:none", "--depth=1", "origin", revision)
+              check(git("rev-parse", "FETCH_HEAD") == revision, "Incorrect remote revision")
+              git("checkout", "--quiet", "--detach", revision)
+              check(git("rev-parse", "HEAD") == revision, "Incorrect checkout")
+              print(repo, revision)
+
+          def version(label, number):
+              check(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", number), "Missing version for " + label)
+              print(label, number)
+
+          def diagnostics(output):
+              for needle, label in (
+                  ("could not find openssl", "OpenSSL not found"), ("could not find zlib", "zlib not found"),
+                  ("not able to compile", "CMake compiler test failed"), ("cmake error", "CMake configuration error"),
+                  ("ccache: error", "ccache failed"), ("ninja: error", "Ninja error"),
+                  ("access is denied", "Access denied"), ("permission denied", "Permission denied"),
+                  ("no such file", "Missing file"), ("out of memory", "Insufficient memory"),
+              ):
+                  if needle in output.lower():
+                      print(label)
+
+          def state(path):
+              try:
+                  info = path.lstat()
+              except FileNotFoundError:
+                  return "missing"
+              if stat.S_ISREG(info.st_mode):
+                  return "nonempty" if info.st_size else "empty"
+              return "invalid"
+
+          def validate_commands(output, cached):
+              lines = [line.replace("\\", "/").lower() for line in output.splitlines() if line.strip()]
+              check(len(lines) == 9, "Unexpected number of Ninja commands")
+              for name in (*OBJECTS, LIB):
+                  hits = [line for line in lines if name.lower() in line and (name == LIB or LIB not in line)]
+                  check(len(hits) == 1, "Missing or duplicate command for " + name)
+                  line = hits[0]
+                  compiler = "lib" if name == LIB else "cl"
+                  def tool(exe):
+                      return re.search(r'(?:^|[\s"/])' + exe + r'"?(?=\s|$)', line)
+                  msvc = tool(compiler + r"\.exe")
+                  check(msvc, "Expected MSVC " + compiler + ".exe")
+                  launcher = tool(r"ccache(?:\.exe)?")
+                  check(bool(launcher) == cached and (not launcher or launcher.end() <= msvc.start()),
+                        "Unexpected launcher for " + name)
+              print("Verified 8 compile commands and 1 archive command. ccache", cached)
+
+          def outcome(label, folder, result):
+              objects = {name: state(folder / name) for name in OBJECTS}
+              archive = state(folder / LIB)
+              missing = [name for name, kind in objects.items() if kind == "missing"]
+              invalid = [name for name, kind in objects.items() if kind in ("empty", "invalid")]
+              print(label, "Ninja exit", result.returncode, "missing objects", len(missing),
+                    "empty or invalid objects", len(invalid), "archive", archive)
+              for name, kind in objects.items():
+                  if kind != "nonempty":
+                      print(kind, name)
+              errors = [l.strip() for l in result.stdout.splitlines() if re.search(r"\b(?:fatal )?error\b", l, re.I)]
+              failures = [l.strip() for l in result.stdout.splitlines() if l.lstrip().startswith("FAILED:")]
+              codes = sorted(set(re.findall(r"\b(?:LNK|C|D)[0-9]{4}\b", "\n".join(errors))))
+              if result.returncode or errors or failures:
+                  diagnostics(result.stdout)
+                  print("Failed targets", len(failures), "error lines", len(errors), "MSVC codes", *codes[:10])
+              check(not invalid, "Empty or invalid object")
+              if result.returncode == 0:
+                  check(not errors and not failures, "Failure reported with exit 0")
+                  check(not missing and archive == "nonempty", "Incomplete successful build")
+                  return "built"
+              check(label == "A" and archive == "missing", "Build failed or unexpected archive")
+              check(len(errors) == 1 and codes == ["LNK1181"], "Unrelated or ambiguous MSVC failure")
+              match = re.fullmatch(r"LINK\s*:\s*fatal error LNK1181: cannot open input file '([^']+)'", errors[0], re.I)
+              check(match and match[1].replace("\\", "/") in missing, "LNK1181 did not name an absent tdtl object")
+              check(len(failures) == 1 and failures[0].replace("\\", "/").endswith(" " + LIB), "Unexpected failing target")
+              print("Reproduced LNK1181 for", match[1].replace("\\", "/"))
+              return "missing object"
+
+          def probe(calls, td, root, env, config, label):
+              folder = root / label
+              calls.copy(td, folder)
+              build = folder / "build"
+              check(state(build) == "missing", "Build directory not fresh")
+              print(label, "Configuring MSVC", "automatic ccache" if label == "A" else "CCACHE_FOUND=OFF")
+              invoke(config + ([] if label == "A" else ["-DCCACHE_FOUND=OFF"]), folder, env)
+              commands = invoke(["ninja", "-C", "build", "-t", "commands", "tdtl"], folder, env)
+              validate_commands(commands, label == "A")
+              check(all(state(build / name) == "missing" for name in (*OBJECTS, LIB)), "Stale build outputs")
+              result = invoke(["ninja", "-C", "build", "-j4", "tdtl"], folder, env, building=True)
+              return outcome(label, build, result)
+
+          def compare(calls, td, root):
+              print("Preparing Visual Studio x64")
+              vs = calls.visual_studio("x64")
+              for key in ("VCTOOLSVERSION", "WINDOWSSDKVERSION"):
+                  version(key, vs.get(key, "").rstrip("\\/"))
+              (root / "build/temporary").mkdir(parents=True)
+              env = calls.clean_environment(root, vs) | calls.compilers("tde2e", root)
+              for tool in ("ccache", "cmake", "ninja", "lld-link"):
+                  first = invoke([tool, "--version"], root, env).splitlines()[0]
+                  number = re.search(r"\b\d+(?:\.\d+)+\b", first)
+                  version(tool, number[0] if number else "")
+              params = {"arch": "x64", "jobs": 4, "output": root.as_posix(), "zlib": calls.WINDOWS.as_posix()}
+              configure = next(calls.commands("tde2e", root, params))[0]
+              config = [a for a in configure if not a.startswith(("-DOPENSSL_", "-DZLIB_"))]
+              print("Only tdtl. Image LLVM, normal CMake discovery of OpenSSL and zlib, no Swift installation.")
+              first = probe(calls, td, root, env, config, "A")
+              second = probe(calls, td, root, env, config, "B")
+              check(second == "built", "The direct build failed")
+              if first == "missing object":
+                  print("Only the automatic ccache build lost an expected object on this runner. Both compilation and archiving changed.")
+              else:
+                  print("Both builds succeeded. LNK1181 was not reproduced.")
+
+          def main():
+              check(sys.platform == "win32" and os.getenv("RUNNER_ARCH") == "X64", "Expected Windows x64")
+              root = Path(tempfile.mkdtemp(prefix="tl", dir=Path(os.environ["GITHUB_WORKSPACE"]).anchor))
+              source, td = root / "t", root / "td"
+              print("Windows", sys.getwindowsversion().build, "Python", sys.version.split()[0])
+              fetch(source, "TelegramMessenger/telegram-macos", BASE, sparse=True)
+              fetch(td, "tdlib/td", TD)
+              sys.path.insert(0, str(source / "core-xprojects/calls"))
+              import calls_windows
+              compare(calls_windows, td, root)
+
+          if __name__ == "__main__":
+              try:
+                  main()
+              except Stop as exc:
+                  print("Stopped:", exc)
+                  sys.exit(1)
+              except (Exception, SystemExit) as exc:
+                  code = getattr(exc, "returncode", None)
+                  print("Stopped:", type(exc).__name__, code if isinstance(code, int) else "")
+                  sys.exit(1)
