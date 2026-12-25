@@ -9,17 +9,17 @@ permissions: {}
 jobs:
   prerequisites:
     if: github.repository == 'expl9dE/telegram-macos'
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 145
     steps:
-      - name: Stage the Telegram engine and build the native call library (no screen tests yet)
+      - name: Test the MSVC change with ccache installed and run all three native call probes
         shell: python -I -u {0}
         run: |
           from collections import deque
           from pathlib import Path
           import hashlib, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
 
-          BASE = "875b196273ca46bcdfa329e8a5708176b88d3340"
+          BASE = "67c1e00d47af231320e40dc78942f5d0d11cc468"
           IOS = "d97259c9d03100d284a1a1fe1da3428795872cfc"
           SWIFT = "https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe"
           MESON = "https://files.pythonhosted.org/packages/9c/d5/582789135863eec7c8c1fa31fbde401b3d5d82dbbb4a0973351a1698f738/meson-1.10.1-py3-none-any.whl"
@@ -115,7 +115,7 @@ jobs:
               git("remote", "add", "origin", "https://github.com/" + repo + ".git")
               if paths:
                   git("sparse-checkout", "set", "--no-cone", *["/" + item for item in paths])
-              git("fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin", commit)
+              git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--filter=blob:none", "origin", commit)
               require(git("rev-parse", "FETCH_HEAD") == commit, "Unexpected commit")
               git("checkout", "--quiet", "--detach", commit)
               require(git("rev-parse", "HEAD") == commit, "Unexpected checkout")
@@ -159,12 +159,91 @@ jobs:
                   raise SystemExit("Incorrect libvpx assembly dependencies")
               print("Git for Windows sh and perl, libvpx assembly dependencies OK")
 
-          def toolchain_versions(source, engine):
+          CHANGES = (
+              ("core-xprojects/calls/calls_windows.py",
+               "7cc35f3b729192975a54adcf4321d5b042f63f9bed30cb0967cd06e8e0dd6a20",
+               "14a3ec0c73a30d8fd58ded71f9af00b3a6de130b5972587f71a1e00fb32dd53c",
+               "-DZLIB_INCLUDE_DIR={zlib} -DTDUTILS_MIME_TYPE=OFF\"",
+               "-DZLIB_INCLUDE_DIR={zlib} -DTDUTILS_MIME_TYPE=OFF -DCCACHE_FOUND=OFF\""),
+              ("core-xprojects/calls/test_calls_windows.py",
+               "5119e4dcc0c026996be9a7668308da356f0db0964838917f0c2af6a4b6bf5f11",
+               "0c72e029b72a62d66c64bc0b687b4d02518feda5e04054e23e342e9b1f386887",
+               "    def test_objects_of_openssl_are_built_in_parts(self):",
+               "    def test_tdlib_uses_msvc_directly_even_with_ccache_on_the_path(self):\n        for options in ({}, {\"arch\": \"x64\"}, {\"arch\": \"arm64\"}):\n            with self.subTest(options=options):\n                configure = next(calls_windows.commands(\"tde2e\", self.folder, self.known() | options))[0]\n                self.assertEqual([arg for arg in configure if arg.startswith(\"-DCCACHE_FOUND\")], [\"-DCCACHE_FOUND=OFF\"])\n                self.assertIn(\"-DCMAKE_C_COMPILER=cl\", configure)\n                self.assertIn(\"-DCMAKE_CXX_COMPILER=cl\", configure)\n\n    def test_objects_of_openssl_are_built_in_parts(self):"),
+          )
+          TEST = "test_tdlib_uses_msvc_directly_even_with_ccache_on_the_path"
+
+          def apply_candidate(source):
+              updates = {}
+              for name, old, new, anchor, edit in CHANGES:
+                  path = source / name
+                  require(path.is_file() and not path.is_symlink() and path.resolve() == source.resolve() / name, "Bad source path")
+                  data = path.read_bytes()
+                  require(hashlib.sha256(data).hexdigest() == old and data.count(anchor.encode()) == 1, "Wrong input " + name)
+                  updates[path] = data.replace(anchor.encode(), edit.encode())
+                  require(hashlib.sha256(updates[path]).hexdigest() == new, "Wrong edit " + name)
+              for path, data in updates.items():
+                  path.write_bytes(data)
+              for name, _, new, _, _ in CHANGES:
+                  require(hashlib.sha256((source / name).read_bytes()).hexdigest() == new, "Wrong output " + name)
+                  print(name, new)
+
+          def unit_tests(source):
+              result = subprocess.run([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-v", "-b",
+                                       "-s", "core-xprojects/calls", "-p", "test_calls_windows.py"], cwd=source,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      encoding="utf-8", errors="replace")
+              names = re.findall(r"^(test_\w+) \(test_calls_windows\.CallsWindowsTests\.\1\) \.\.\. ok\s*$", result.stdout, re.M)
+              require(result.returncode == 0 and result.stdout.rstrip().endswith("\nOK") and
+                      re.search(r"^Ran 23 tests in ", result.stdout, re.M) and len(names) == len(set(names)) == 23 and TEST in names,
+                      "Incomplete Windows recipe tests")
+              print("23/23 recipe tests passed, including", TEST)
+
+          def check_cache(vs, environment):
+              version = vs.get("VISUALSTUDIOVERSION", "")
+              require(re.fullmatch(r"17(?:\.\d+)+", version), "Expected Visual Studio 2022")
+              program = shutil.which("ccache", path=environment["PATH"])
+              require(program, "ccache missing from build environment")
+              status = subprocess.run([program, "--version"], env=environment, stdin=subprocess.DEVNULL,
+                                      capture_output=True, encoding="utf-8", errors="replace")
+              cache = re.match(r"ccache version (\d+(?:\.\d+)+)\b", status.stdout)
+              require(status.returncode == 0 and cache, "Cannot verify ccache")
+              print("Visual Studio", version, "ccache on build PATH", cache[1])
+
+          def check_files(paths):
+              for path in paths:
+                  require(path.is_file() and path.stat().st_size > 0, "Empty or missing " + path.name)
+
+          def check_tdtl(output):
+              folder = output / "build/tde2e/build/tdtl"
+              names = ("config", "core", "file_outputer", "file_utils", "generate", "outputer", "string_outputer", "writer")
+              check_files([folder / "CMakeFiles/tdtl.dir/td/tl" / ("tl_" + name + ".cpp.obj") for name in names])
+              check_files([folder / "tdtl.lib", output / "lib/tde2e.lib", output / "lib/tdutils.lib"])
+              print("Eight tdtl objects, tdtl.lib, tde2e.lib and tdutils.lib present")
+
+          def native_calls(source, calls):
+              output = calls / "x64"
+              require(not output.exists(), "Call output directory already exists")
+              try:
+                  run(sys.executable, "-B", "core-xprojects/calls/calls_windows.py", calls, "--arch", "x64", "--jobs", "4", cwd=source,
+                      build_logs=output / "build")
+              except SystemExit:
+                  try:
+                      check_tdtl(output)
+                  except (SystemExit, OSError):
+                      print("Incomplete TDLib outputs")
+                  raise
+              check_tdtl(output)
+              check_files([output / "lib" / (name + suffix) for name in ("call_engine", "call_parts") for suffix in (".dll", ".lib")])
+              print("Both DLLs and import libraries present. Native probe, engine_probe and group_probe passed.")
+
+          def toolchain_versions(source, engine, calls):
               sys.path.insert(0, str(source / "core-xprojects/calls"))
               sys.path.insert(0, str(source / "tools/engine"))
-              from calls_windows import visual_studio
+              from calls_windows import visual_studio, clean_environment
               from generated import tool, VERSIONS
               vs = visual_studio("x64")
+              check_cache(vs, clean_environment(calls / "x64", vs))
               check_vpx_deps(source, vs)
               for key in ("VCTOOLSVERSION", "WINDOWSSDKVERSION"):
                   number = vs.get(key, "").rstrip("\\/")
@@ -239,25 +318,24 @@ jobs:
               ios_git = checkout(ios, "TelegramMessenger/Telegram-iOS", IOS, ios_paths)
               submodule(ios, ios_git, "third-party/mtproto-engine", "TelegramMessenger/mtproto-engine", "21baadcd1cf22e088d8310c0d86767efb5abff77")
               submodule(ios, ios_git, "third-party/td/td", "tdlib/td", "e894536b2f46caad93f997448d2daff9431b19dd")
+              apply_candidate(source)
+              unit_tests(source)
               print("Staging engine")
               run(sys.executable, "-B", "tools/engine/stage.py", engine, cwd=source)
-              toolchain_versions(source, engine)
+              toolchain_versions(source, engine, calls)
               print("Building client_native")
               run("cargo", "build", "--release", "--locked", "--manifest-path", "native/Cargo.toml", cwd=engine)
-              require((engine / "native/target/release/client_native.lib").is_file(), "Missing client_native.lib")
+              check_files([engine / "native/target/release/client_native.lib"])
               print("Building x64 calls and running the native probes")
-              run(sys.executable, "-B", "core-xprojects/calls/calls_windows.py", calls, "--arch", "x64", "--jobs", "4", cwd=source,
-                  build_logs=calls / "x64/build")
-              lib = calls / "x64/lib"
-              for filename in ("call_engine.dll", "call_engine.lib", "call_parts.dll"):
-                  require((lib / filename).stat().st_size > 0, "Missing " + filename)
-              os.environ.update(TELEGRAM_ENGINE=str(engine), CLIENT_CALLS_LIBRARY=str(lib), PATH=str(lib) + ";" + os.environ["PATH"])
-              print("Native probes passed with call_engine.dll, call_parts.dll and client_native.lib built.")
-              print("Prerequisites only. StoriesUI was not tested.")
+              native_calls(source, calls)
+              print("Calls prerequisites only. StoriesUI was not tested.")
 
           if __name__ == "__main__":
               try:
                   main()
-              except (Exception, SystemExit) as failure:
-                  log(type(failure).__name__ + " " + str(failure))
+              except SystemExit as failure:
+                  log("Stopped: " + str(failure))
+                  sys.exit(1)
+              except Exception as failure:
+                  log("Stopped: " + type(failure).__name__)
                   sys.exit(1)
