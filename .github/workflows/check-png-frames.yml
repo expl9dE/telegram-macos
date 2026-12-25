@@ -1,0 +1,116 @@
+name: Check animated PNG in the picture helper
+
+'on':
+  push:
+    branches: [expl9dE/check-png-frames]
+
+permissions: {}
+
+jobs:
+  package:
+    if: github.repository == 'expl9dE/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Fetch the public packages and test tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing push SHA' }
+          git init --quiet .
+          git config core.longpaths true
+          git config core.autocrlf false
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          git sparse-checkout set --no-cone '/packages/ImageDecodeXPC/' '/packages/PlatformIsolation/' '/packages/PlatformServices/' '/packages/BoundedInflate/' '/packages/Strings/' '/packages/Svg/' '/tools/test-linux-parsers' '/core-xprojects/loom-media/build.sh'
+          git fetch --no-tags --filter=blob:none --depth=1 origin $env:GITHUB_SHA
+          git checkout --detach FETCH_HEAD
+          $head = git rev-parse HEAD
+          if ($head -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          $pin = git rev-parse HEAD:packages/Loom
+          if ($pin -cne 'c8683cc932569fc94c31a28aedd119992290dd78') { throw 'Unexpected Loom pin' }
+          git init -q packages/Loom
+          git -C packages/Loom config core.longpaths true
+          git -C packages/Loom config core.autocrlf false
+          git -C packages/Loom fetch --quiet --depth=1 --no-tags https://github.com/TelegramMessenger/Loom.git $pin
+          git -C packages/Loom checkout -q --detach FETCH_HEAD
+          if ((git -C packages/Loom rev-parse HEAD) -cne $pin) { throw 'Unexpected Loom checkout' }
+          if ((git rev-parse HEAD:core-xprojects/loom-media/build.sh) -cne 'c81cb98047f47c841546bd4840392147eff4fe66') { throw 'Unexpected media builder' }
+          if ((git rev-parse HEAD:tools/test-linux-parsers) -cne '546422f1fd95aef4130c26f2621613df99e6ad23') { throw 'Unexpected parser test runner' }
+          if ((git -C packages/Loom rev-parse HEAD:Devkit/media/Cargo.lock) -cne 'b359cc9d50f6aef1124bbea60bd32520419a1a4a') { throw 'Unexpected media dependency lock' }
+          Write-Host "Testing $head on $([Environment]::OSVersion.VersionString)"
+
+      - name: Run the isolated ImageDecodeXPC tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+          & $python --version
+          $prefix = @()
+          if ($IsWindows) {
+            $url = 'https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe'
+            $sha = 'EAD2FD8269437D2FBB993F076F05D04824A93B685F0D290D0CEDF4C35A51A525'
+            $installer = Join-Path $env:RUNNER_TEMP 'swift-6.4.4.exe'
+            Invoke-WebRequest -Uri $url -OutFile $installer
+            if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $sha) { throw 'Swift installer checksum mismatch' }
+            $process = Start-Process $installer -ArgumentList '-quiet', '-norestart' -PassThru -Wait
+            if ($process.ExitCode -ne 0) { throw "Swift installation failed with $($process.ExitCode)" }
+            $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
+            foreach ($key in 'DEVELOPER_DIR', 'SDKROOT', 'SWIFTSDKROOT', 'SWIFT_TOOLCHAIN') {
+              $value = [Environment]::GetEnvironmentVariable($key, 'User')
+              if (!$value) { $value = [Environment]::GetEnvironmentVariable($key, 'Machine') }
+              if ($value) { [Environment]::SetEnvironmentVariable($key, $value, 'Process') }
+            }
+            $version = swift --version | Out-String
+            Write-Host $version
+            if ($version -notmatch 'Swift version 6\.4\.4\b' -or $version -notmatch 'Target: x86_64-.*windows') { throw 'Unexpected Swift version or target' }
+          } elseif ($IsLinux) {
+            $image = 'swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64'
+            docker pull --quiet $image
+            $prefix = @('--prefix', "docker run --rm --network none --user $(id -u):$(id -g) --env HOME=/tmp --volume ${PWD}:${PWD} --workdir $PWD $image")
+          } else { throw 'Unexpected runner' }
+          if ($IsWindows) {
+            $env:MEDIA_BASH = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
+            if (!(Test-Path -LiteralPath $env:MEDIA_BASH -PathType Leaf)) { throw 'Git Bash missing' }
+            & $env:MEDIA_BASH --version
+          @'
+          from pathlib import Path
+          driver = Path('tools/test-linux-parsers')
+          source = driver.read_text(encoding='utf-8')
+          old = '["bash", str(ROOT / "core-xprojects" / "loom-media" / "build.sh")]'
+          if source.count(old) != 1:
+              raise SystemExit('Media invocation changed')
+          driver.write_text(source.replace(old, old.replace('"bash"', 'os.environ["MEDIA_BASH"]')), encoding='utf-8', newline='\n')
+          '@ | & $python -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot select Git Bash' }
+            git diff -- tools/test-linux-parsers
+          }
+          $env:CARGO_NET_GIT_FETCH_WITH_CLI = "true"
+          rustc --version
+          cargo --version
+          if ($IsWindows) {
+          @'
+          import runpy, sys
+          driver = 'tools/test-linux-parsers'
+          suite = runpy.run_path(driver)
+          suite['ONE_AT_A_TIME'].extend(['--build-system', 'native'])
+          sys.argv = [driver, 'ImageDecodeProcessTests']
+          print('Running ImageDecodeProcessTests with', suite['ONE_AT_A_TIME'], flush=True)
+          sys.exit(suite['main']())
+          '@ | & $python -B -
+          } else {
+            & $python -B tools/test-linux-parsers ImageDecodeProcessTests @prefix
+          }
+          if ($LASTEXITCODE -ne 0) { throw "ImageDecodeProcessTests failed ($LASTEXITCODE)" }
+          [xml]$report = Get-Content -Raw (Join-Path $PWD (".build/" + $(if ($IsWindows) { "windows" } else { "linux" }) + "-parsers/ImageDecodeProcessTests.xml"))
+          foreach ($case in 'testAnimatedPNGFramesThroughTheHelper', 'testAnimatedPNGUsesTheSourceProfile', 'testAnimatedPNGStartsClearWithoutItsPoster', 'testAnimatedPNGChecksTheTableBeforeReadingPixels') {
+            $found = @($report.SelectNodes('//testcase') | Where-Object { $_.name -like "*$case*" })
+            if ($found.Count -ne 1 -or $found[0].SelectSingleNode('failure|error|skipped')) { throw "Missing or failed test $case" }
+            Write-Host "Passed $case"
+          }
