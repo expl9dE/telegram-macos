@@ -150,7 +150,7 @@ public extension PlatformServicing {
         (formatter.unitStyle, formatter.unitOptions, formatter.numberFormatter.maximumSignificantDigits) = (.long, .naturalScale, 2)
         return formatter.string(from: Measurement(value: meters, unit: UnitLength.meters))
         #else
-        return meters < 995 ? String(format: "%.0f m", meters) : String(format: meters < 9950 ? "%.1f km" : "%.0f km", meters / 1000)
+        return PlatformDistance(meters: meters, locale: SystemLanguage.formats)?.formatted ?? ""
         #endif
     }
     var videoMessageMovies: PlatformVideoMessageMovies? { nil }
