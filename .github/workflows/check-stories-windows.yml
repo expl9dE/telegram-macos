@@ -12,15 +12,18 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 145
     steps:
-      - name: Test the MSVC change with ccache installed and run all three native call probes
+      - name: Test the MSVC change with pinned ccache 4.9.1 and run all three native call probes
         shell: python -I -u {0}
         run: |
           from collections import deque
+          from contextlib import chdir
           from pathlib import Path
-          import hashlib, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
+          import hashlib, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
 
           BASE = "67c1e00d47af231320e40dc78942f5d0d11cc468"
           IOS = "d97259c9d03100d284a1a1fe1da3428795872cfc"
+          CCACHE = "https://github.com/ccache/ccache/releases/download/v4.9.1/ccache-4.9.1-windows-x86_64.zip"
+          CCACHE_SHA256 = "acd4d2e8280cb646d5903bc5ff1935212f6e103bfbadf1b8fb71eb1a5ffdb96e"
           SWIFT = "https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe"
           MESON = "https://files.pythonhosted.org/packages/9c/d5/582789135863eec7c8c1fa31fbde401b3d5d82dbbb4a0973351a1698f738/meson-1.10.1-py3-none-any.whl"
           MAKE = "https://repo.msys2.org/msys/x86_64/make-4.4.1-3-x86_64.pkg.tar.zst"
@@ -199,16 +202,47 @@ jobs:
                       "Incomplete Windows recipe tests")
               print("23/23 recipe tests passed, including", TEST)
 
-          def check_cache(vs, environment):
+          def stage_cache(root):
+              folder = root / "ccache-bin"
+              folder.mkdir()
+              package = fetch(CCACHE, "d0836518cfdb74cc765a6bc6c353009367d8fc15dbbec4899ebdbeb750a07f77", root / "ccache.zip")
+              require(package.stat().st_size == 1647670, "Unexpected ccache archive size")
+              with zipfile.ZipFile(package) as archive:
+                  name = "ccache-4.9.1-windows-x86_64/ccache.exe"
+                  require(archive.namelist().count(name) == 1, "Missing or duplicate ccache")
+                  member = archive.getinfo(name)
+                  require(stat.S_ISREG(member.external_attr >> 16) and member.file_size == 3791360, "Bad ccache member")
+                  data = archive.read(member)
+              require(hashlib.sha256(data).hexdigest() == CCACHE_SHA256, "Bad ccache binary")
+              program = folder / "ccache.exe"
+              with program.open("xb") as target:
+                  target.write(data)
+              return program
+
+          def check_cache(vs, environment, program):
               version = vs.get("VISUALSTUDIOVERSION", "")
               require(re.fullmatch(r"17(?:\.\d+)+", version), "Expected Visual Studio 2022")
-              program = shutil.which("ccache", path=environment["PATH"])
-              require(program, "ccache missing from build environment")
+              for path in (os.environ["PATH"], environment["PATH"]):
+                  found = shutil.which("ccache", path=path)
+                  require(found and Path(found).resolve() == program, "Missing or unexpected ccache on PATH")
+              require(not program.is_symlink() and program.is_file() and
+                      hashlib.sha256(program.read_bytes()).hexdigest() == CCACHE_SHA256, "Replaced ccache binary")
               status = subprocess.run([program, "--version"], env=environment, stdin=subprocess.DEVNULL,
                                       capture_output=True, encoding="utf-8", errors="replace")
-              cache = re.match(r"ccache version (\d+(?:\.\d+)+)\b", status.stdout)
-              require(status.returncode == 0 and cache, "Cannot verify ccache")
-              print("Visual Studio", version, "ccache on build PATH", cache[1])
+              require(status.returncode == 0 and status.stdout.splitlines()[:1] == ["ccache version 4.9.1"], "Cannot verify ccache")
+              print("Visual Studio", version, "ccache on build PATH 4.9.1")
+
+          def build_with_cache(source, calls, program):
+              from calls_windows import visual_studio, clean_environment
+              original = os.environ["PATH"]
+              try:
+                  os.environ["PATH"] = str(program.parent) + os.pathsep + original
+                  with chdir(source):
+                      vs = visual_studio("x64")
+                      check_cache(vs, clean_environment(calls / "x64", vs), program)
+                      native_calls(source, calls)
+              finally:
+                  os.environ["PATH"] = original
 
           def check_files(paths):
               for path in paths:
@@ -237,13 +271,13 @@ jobs:
               check_files([output / "lib" / (name + suffix) for name in ("call_engine", "call_parts") for suffix in (".dll", ".lib")])
               print("Both DLLs and import libraries present. Native probe, engine_probe and group_probe passed.")
 
-          def toolchain_versions(source, engine, calls):
+          def toolchain_versions(source, engine):
               sys.path.insert(0, str(source / "core-xprojects/calls"))
               sys.path.insert(0, str(source / "tools/engine"))
-              from calls_windows import visual_studio, clean_environment
+              from calls_windows import visual_studio
               from generated import tool, VERSIONS
               vs = visual_studio("x64")
-              check_cache(vs, clean_environment(calls / "x64", vs))
+              require(re.fullmatch(r"17(?:\.\d+)+", vs.get("VISUALSTUDIOVERSION", "")), "Expected Visual Studio 2022")
               check_vpx_deps(source, vs)
               for key in ("VCTOOLSVERSION", "WINDOWSSDKVERSION"):
                   number = vs.get(key, "").rstrip("\\/")
@@ -298,7 +332,7 @@ jobs:
           def main():
               require(sys.platform == "win32" and os.getenv("RUNNER_ARCH") == "X64", "Expected Windows x64")
               require(sys.version_info >= (3, 11), "Python 3.11 or newer required")
-              root = Path(tempfile.mkdtemp(prefix="st", dir=Path(os.environ["GITHUB_WORKSPACE"]).anchor))
+              root = Path(tempfile.mkdtemp(prefix="st", dir=Path(os.environ["GITHUB_WORKSPACE"]).anchor)).resolve()
               source, engine, calls = root / "t", root / "e", root / "c"
               ios = source / "submodules/telegram-ios"
               print("Windows", sys.getwindowsversion().build, "Python", sys.version.split()[0], "Free GiB", shutil.disk_usage(root).free >> 30)
@@ -322,12 +356,12 @@ jobs:
               unit_tests(source)
               print("Staging engine")
               run(sys.executable, "-B", "tools/engine/stage.py", engine, cwd=source)
-              toolchain_versions(source, engine, calls)
+              toolchain_versions(source, engine)
               print("Building client_native")
               run("cargo", "build", "--release", "--locked", "--manifest-path", "native/Cargo.toml", cwd=engine)
               check_files([engine / "native/target/release/client_native.lib"])
               print("Building x64 calls and running the native probes")
-              native_calls(source, calls)
+              build_with_cache(source, calls, stage_cache(root))
               print("Calls prerequisites only. StoriesUI was not tested.")
 
           if __name__ == "__main__":
