@@ -302,7 +302,7 @@ final class ImageDecodeProcessTests: XCTestCase {
         let rgb: [UInt32] = [255, 0xff00, 0xff0000]
         let red: [UInt8] = [255, 0, 0, 0]
         let cases: [(Data, [UInt8])] = [
-            (bitmap(16, [0, 66, 0, 0], width: 1, height: 1, masks: [0x7c00, 0x3e0, 31]), [132, 132, 132, 255]),
+            (bitmap(16, [0x10, 0x42, 0, 0], width: 1, height: 1, masks: [0x7c00, 0x3e0, 31]), [132, 132, 132, 255]),
             (bitmap(16, [15, 128, 0, 0], width: 1, height: 1, masks: [15, 240, 0xf00, 0xf000]), [136, 0, 0, 136]),
             (bitmap(32, red, width: 1, height: 1, masks: rgb + [0xff000000], header: 40), Self.red),
             (bitmap(32, red, width: 1, height: 1, masks: rgb + [0xff000000]), [0, 0, 0, 0]),
@@ -311,7 +311,7 @@ final class ImageDecodeProcessTests: XCTestCase {
             (bitmap(32, [2, 0, 0, 128, 253, 255, 255, 127], width: 2, height: 1, masks: [0xfffffffc, 2, 1]), [128, 255, 0, 255, 127, 0, 255, 255])
         ]
         for (file, expected) in cases {
-            XCTAssertEqual(decode(client, file).result?.raster?.pixels?.premultipliedRGBA, Data(expected))
+            XCTAssertEqual(Array(try XCTUnwrap(decode(client, file).result?.raster?.pixels?.premultipliedRGBA)), expected)
         }
         let file = bitmap(32, [0, 0, 48, 128], width: 1, height: 1, masks: [0x3ff00000, 0xffc00, 0x3ff, 0xc0000000], header: 124)
         let done = expectation(description: "import")
