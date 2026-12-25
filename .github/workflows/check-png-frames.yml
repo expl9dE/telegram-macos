@@ -28,11 +28,12 @@ jobs:
           git config core.longpaths true
           git config core.autocrlf false
           git remote add origin https://github.com/expl9dE/telegram-macos.git
-          git sparse-checkout set --no-cone '/packages/ImageDecodeXPC/' '/packages/PlatformIsolation/' '/packages/PlatformServices/' '/packages/BoundedInflate/' '/packages/Strings/' '/packages/Svg/' '/tools/test-linux-parsers' '/core-xprojects/loom-media/build.sh'
+          git sparse-checkout set --no-cone '/packages/ImageDecodeXPC/' '/packages/PlatformIsolation/' '/packages/PlatformServices/' '/packages/BoundedInflate/' '/packages/Strings/' '/packages/Svg/' '/tools/test-linux-parsers' '/core-xprojects/loom-media/build.sh' '/Resources/data/builtin-wallpaper-svg'
           git fetch --no-tags --filter=blob:none --depth=1 origin $env:GITHUB_SHA
           git checkout --detach FETCH_HEAD
           $head = git rev-parse HEAD
           if ($head -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          if ((git hash-object --no-filters Resources/data/builtin-wallpaper-svg) -cne '05984b97a5ce8ccc225efa726f9002a7c04b62f7') { throw 'Unexpected SVG wallpaper' }
           $pin = git rev-parse HEAD:packages/Loom
           if ($pin -cne 'c8683cc932569fc94c31a28aedd119992290dd78') { throw 'Unexpected Loom pin' }
           git init -q packages/Loom
