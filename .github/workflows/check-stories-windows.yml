@@ -51,7 +51,8 @@ jobs:
 
               def add(self, line):
                   diagnostic = r"(?:^|\s)(?:fatal\s+)?error(?:\s+[A-Z]+\d+\b|(?:\[[A-Z]\d+\])?\s*:)"
-                  if len(self.compiler) < 6 and (self.compiler or re.search(diagnostic, line, re.I)):
+                  make_failure = r"(?:^|\s)make(?:\[\d+\])?:\s+\*{3}\s+No rule to make target\b"
+                  if len(self.compiler) < 6 and (self.compiler or re.search(diagnostic + "|" + make_failure, line, re.I)):
                       self.compiler.append(line)
                   if len(self.first) < 6 and (self.first or re.search(r"\berror\b|\bfatal\b|FAILED:|not found|cannot find|no such file|: error [A-Z]+\d+", line, re.I)):
                       self.first.append(line)
@@ -136,12 +137,35 @@ jobs:
               require(record and record[1] == expected, "Unexpected version of " + program.name)
               return record[1]
 
+          def check_vpx_deps(source, vs):
+              git_bin = Path("C:/Program Files/Git/usr/bin")
+              for path in (os.environ["PATH"], vs["PATH"]):
+                  for name in ("sh", "perl"):
+                      program = shutil.which(name, path=path)
+                      require(program and Path(program).resolve() == (git_bin / (name + ".exe")).resolve(),
+                              "Expected Git for Windows " + name)
+              shell = re.search(r"\bversion\s+([0-9][0-9.]+(?:\(\d+\))?)", run("sh", "--version"))
+              perl = run("perl", "-e", "print $^V")
+              require(shell and re.fullmatch(r"v[0-9]+(?:\.[0-9]+){2}", perl), "Missing Git for Windows tool versions")
+              print("Git for Windows sh", shell[1], "perl", perl)
+              filename = "vpx_ports/emms_mmx.asm"
+              deps = run("sh", "build/make/gen_asm_deps.sh", "--build-pfx=", "--depfile=" + filename + ".d",
+                         "-I.", filename, cwd=source / "core-xprojects/libvpx/source")
+              expected = [filename + ".d " + filename + ".o: " + name for name in
+                          ("vpx_config.asm", "./vpx_ports/x86_abi_support.asm", filename)]
+              if sorted(deps.splitlines()) != sorted(expected):
+                  for line in deps.splitlines():
+                      log(line)
+                  raise SystemExit("Incorrect libvpx assembly dependencies")
+              print("Git for Windows sh and perl, libvpx assembly dependencies OK")
+
           def toolchain_versions(source, engine):
               sys.path.insert(0, str(source / "core-xprojects/calls"))
               sys.path.insert(0, str(source / "tools/engine"))
               from calls_windows import visual_studio
               from generated import tool, VERSIONS
               vs = visual_studio("x64")
+              check_vpx_deps(source, vs)
               for key in ("VCTOOLSVERSION", "WINDOWSSDKVERSION"):
                   number = vs.get(key, "").rstrip("\\/")
                   require(re.fullmatch(r"[0-9.]+", number), "Missing SDK version: " + key)
@@ -176,7 +200,6 @@ jobs:
               with zipfile.ZipFile(nasm) as archive:
                   archive.extract("nasm-2.16.03/nasm.exe", folder)
               make = fetch(MAKE, "af0bdba17f06fe037f0194069adaa31a8fe45f1a11381501896aea1fae37bd5d", folder / "make.pkg.tar.zst")
-              msys = Path("C:/msys64/usr/bin")
               run("zstd", "-d", make, "-o", folder / "make.tar")
               with tarfile.open(folder / "make.tar") as archive:
                   member = archive.getmember("usr/bin/make.exe")
@@ -184,7 +207,7 @@ jobs:
                   with archive.extractfile(member) as exe, (folder / "make.exe").open("xb") as out:
                       shutil.copyfileobj(exe, out)
               tools = [str(folder / "nasm-2.16.03"), str(folder), *paths, "C:/Program Files/Git/cmd",
-                       str(msys), "C:/Program Files/Git/usr/bin", "C:/Program Files/Git/bin"]
+                       "C:/Program Files/Git/usr/bin", "C:/Program Files/Git/bin"]
               os.environ["PATH"] = ";".join(tools + [os.environ["PATH"]])
               version = run(compiler(swift), "--version", echo=True)
               require("Swift version 6.4.4" in version and "x86_64-" in version and "windows" in version, "Unexpected Swift SDK")
