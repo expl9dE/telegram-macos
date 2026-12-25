@@ -1,0 +1,240 @@
+name: Check Windows x64 prerequisites for StoriesUI
+
+'on':
+  push:
+    branches: [expl9dE/check-stories-windows]
+
+permissions: {}
+
+jobs:
+  prerequisites:
+    if: github.repository == 'expl9dE/telegram-macos'
+    runs-on: windows-2025
+    timeout-minutes: 145
+    steps:
+      - name: Stage the Telegram engine and build the native call library (no screen tests yet)
+        shell: python -I -u {0}
+        run: |
+          from collections import deque
+          from pathlib import Path
+          import hashlib, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
+
+          BASE = "875b196273ca46bcdfa329e8a5708176b88d3340"
+          IOS = "d97259c9d03100d284a1a1fe1da3428795872cfc"
+          SWIFT = "https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe"
+          MESON = "https://files.pythonhosted.org/packages/9c/d5/582789135863eec7c8c1fa31fbde401b3d5d82dbbb4a0973351a1698f738/meson-1.10.1-py3-none-any.whl"
+          MAKE = "https://repo.msys2.org/msys/x86_64/make-4.4.1-3-x86_64.pkg.tar.zst"
+          NASM = "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip"
+
+          def require(ok, label):
+              if not ok:
+                  raise SystemExit(label)
+
+          def log(line):
+              safe = re.sub(r"[\\/]+", "/", "".join(c for c in line if c.isprintable()))
+              for name in ("USERPROFILE", "HOME", "RUNNER_TEMP"):
+                  path = os.getenv(name)
+                  if path:
+                      part = re.sub(r"[\\/]+", "/", path).rstrip("/")
+                      if part:
+                          safe = re.sub(re.escape(part), "<local>", safe, flags=re.I)
+                          if re.match(r"^[A-Z]:/", part, re.I):
+                              msys = "/" + part[0] + part[2:]
+                              safe = re.sub(re.escape(msys), "<local>", safe, flags=re.I)
+              print("  |", safe.replace("::", ": :").replace("##[", "# #[")[:300])
+
+          class Diagnostics:
+              def __init__(self):
+                  self.first = []
+                  self.compiler = []
+                  self.tail = deque(maxlen=32)
+
+              def add(self, line):
+                  diagnostic = r"(?:^|\s)(?:fatal\s+)?error(?:\s+[A-Z]+\d+\b|(?:\[[A-Z]\d+\])?\s*:)"
+                  if len(self.compiler) < 6 and (self.compiler or re.search(diagnostic, line, re.I)):
+                      self.compiler.append(line)
+                  if len(self.first) < 6 and (self.first or re.search(r"\berror\b|\bfatal\b|FAILED:|not found|cannot find|no such file|: error [A-Z]+\d+", line, re.I)):
+                      self.first.append(line)
+                  self.tail.append(line)
+
+              def show(self):
+                  for line in (self.compiler or self.first) + list(self.tail):
+                      log(line)
+
+          def show_build_log(lines, folder):
+              for line in lines:
+                  match = re.fullmatch(r"([a-z0-9]+) failed, see (.+)", line)
+                  if not match or match[1] not in ("openssl", "opus", "vpx", "openh264", "dav1d", "jpeg", "ffmpeg", "tde2e"):
+                      continue
+                  path = folder / (match[1] + ".log")
+                  if Path(match[2]) != path or not path.is_file():
+                      continue
+                  failed = Diagnostics()
+                  with path.open(encoding="utf-8", errors="replace") as stream:
+                      for entry in stream:
+                          failed.add(entry.rstrip())
+                  log("From " + path.name)
+                  failed.show()
+                  return
+
+          def run(*cmd, cwd=None, echo=False, build_logs=None):
+              output = Diagnostics()
+              with subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    encoding="utf-8", errors="replace") as job:
+                  for line in job.stdout:
+                      output.add(line.rstrip())
+                      if echo:
+                          log(line)
+                  code = job.wait()
+              if code:
+                  if not echo:
+                      output.show()
+                  if build_logs:
+                      show_build_log(output.tail, build_logs)
+                  raise SystemExit(f"{Path(cmd[0]).name} failed ({code})")
+              return "\n".join(output.tail)
+
+          def fetch(url, expected, target):
+              with urllib.request.urlopen(url, timeout=180) as response, target.open("xb") as out:
+                  require(response.geturl().startswith("https://"), "Unencrypted redirect")
+                  shutil.copyfileobj(response, out)
+              with target.open("rb") as stream:
+                  require(hashlib.file_digest(stream, "sha256").hexdigest() == expected, "Unexpected " + target.name)
+              print(target.name, expected)
+              return target
+
+          def checkout(folder, repo, commit, paths=()):
+              print(repo, commit)
+              folder.mkdir(parents=True, exist_ok=True)
+              def git(*args):
+                  return run("git", *args, cwd=folder)
+              git("init", "--quiet")
+              for key, value in (("core.longpaths", "true"), ("core.autocrlf", "false"), ("core.symlinks", "false")):
+                  git("config", key, value)
+              git("remote", "add", "origin", "https://github.com/" + repo + ".git")
+              if paths:
+                  git("sparse-checkout", "set", "--no-cone", *["/" + item for item in paths])
+              git("fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin", commit)
+              require(git("rev-parse", "FETCH_HEAD") == commit, "Unexpected commit")
+              git("checkout", "--quiet", "--detach", commit)
+              require(git("rev-parse", "HEAD") == commit, "Unexpected checkout")
+              return git
+
+          def submodule(root, git, path, repo, commit):
+              require(git("rev-parse", "HEAD:" + path) == commit, "Unexpected gitlink " + path)
+              git("submodule", "init", "--", path)
+              checkout(root / path, repo, commit)
+
+          def compiler(installer):
+              swift = shutil.which("swift")
+              require(swift and Path(swift).resolve() != installer.resolve(), "Swift SDK missing or shadowed")
+              return swift
+
+          def checked_version(program, expected):
+              result = run(program, "--version")
+              record = re.search(r"\bversion ([^\s,)]+)", result)
+              require(record and record[1] == expected, "Unexpected version of " + program.name)
+              return record[1]
+
+          def toolchain_versions(source, engine):
+              sys.path.insert(0, str(source / "core-xprojects/calls"))
+              sys.path.insert(0, str(source / "tools/engine"))
+              from calls_windows import visual_studio
+              from generated import tool, VERSIONS
+              vs = visual_studio("x64")
+              for key in ("VCTOOLSVERSION", "WINDOWSSDKVERSION"):
+                  number = vs.get(key, "").rstrip("\\/")
+                  require(re.fullmatch(r"[0-9.]+", number), "Missing SDK version: " + key)
+                  print(key, number)
+              clang = shutil.which("clang", path=vs["PATH"])
+              require(clang, "Swift clang absent")
+              log(run(clang, "--version").splitlines()[0])
+              for name in ("lean", "flatc"):
+                  print(name, checked_version(tool(name, engine / "cache"), VERSIONS[name]))
+
+          def install(folder):
+              import winreg
+              swift = fetch(SWIFT, "ead2fd8269437d2fbb993f076f05d04824a93b685f0d290d0cedf4c35a51a525", folder / "swift-installer.exe")
+              run(swift, "-quiet", "-norestart", "OptionsInstallAssertsToolchain=0", "OptionsInstallNoAssertsToolchain=1")
+              paths = []
+              for hive, key in [(winreg.HKEY_CURRENT_USER, "Environment"),
+                                (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")]:
+                  with winreg.OpenKey(hive, key) as settings:
+                      for name in ("DEVELOPER_DIR", "SDKROOT", "SWIFTSDKROOT", "SWIFT_TOOLCHAIN", "Path"):
+                          try:
+                              value = winreg.ExpandEnvironmentStrings(winreg.QueryValueEx(settings, name)[0])
+                          except FileNotFoundError:
+                              continue
+                          if name == "Path":
+                              paths += [p for p in value.split(";") if p and "swift" in p.lower()]
+                          elif value:
+                              os.environ[name] = value
+              wheel = fetch(MESON, "fe43d1cc2e6de146fbea78f3a062194bcc0e779efc8a0f0d7c35544dfb86731f", folder / MESON.split("/")[-1])
+              run(sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "install", "--no-index",
+                  "--no-deps", "--no-cache-dir", "--no-warn-script-location", "--force-reinstall", wheel)
+              nasm = fetch(NASM, "3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6", folder / "nasm.zip")
+              with zipfile.ZipFile(nasm) as archive:
+                  archive.extract("nasm-2.16.03/nasm.exe", folder)
+              make = fetch(MAKE, "af0bdba17f06fe037f0194069adaa31a8fe45f1a11381501896aea1fae37bd5d", folder / "make.pkg.tar.zst")
+              msys = Path("C:/msys64/usr/bin")
+              run("zstd", "-d", make, "-o", folder / "make.tar")
+              with tarfile.open(folder / "make.tar") as archive:
+                  member = archive.getmember("usr/bin/make.exe")
+                  require(member.isfile(), "Missing GNU Make")
+                  with archive.extractfile(member) as exe, (folder / "make.exe").open("xb") as out:
+                      shutil.copyfileobj(exe, out)
+              tools = [str(folder / "nasm-2.16.03"), str(folder), *paths, "C:/Program Files/Git/cmd",
+                       str(msys), "C:/Program Files/Git/usr/bin", "C:/Program Files/Git/bin"]
+              os.environ["PATH"] = ";".join(tools + [os.environ["PATH"]])
+              version = run(compiler(swift), "--version", echo=True)
+              require("Swift version 6.4.4" in version and "x86_64-" in version and "windows" in version, "Unexpected Swift SDK")
+              for tool in ("git", "nasm", "make", "meson", "ninja", "cmake", "rustc", "cargo", "zstd"):
+                  log(run(tool, "--version").splitlines()[0])
+              require(run("meson", "--version") == "1.10.1", "Unexpected Meson")
+              require("2.16.03" in run("nasm", "--version"), "Unexpected NASM")
+
+          def main():
+              require(sys.platform == "win32" and os.getenv("RUNNER_ARCH") == "X64", "Expected Windows x64")
+              require(sys.version_info >= (3, 11), "Python 3.11 or newer required")
+              root = Path(tempfile.mkdtemp(prefix="st", dir=Path(os.environ["GITHUB_WORKSPACE"]).anchor))
+              source, engine, calls = root / "t", root / "e", root / "c"
+              ios = source / "submodules/telegram-ios"
+              print("Windows", sys.getwindowsversion().build, "Python", sys.version.split()[0], "Free GiB", shutil.disk_usage(root).free >> 30)
+              install(root)
+              paths = [".gitmodules", "tools/engine/", "packages/PlatformServices/", "packages/BoundedInflate/",
+                       "packages/TelegramCallsCore/", "packages/CallsMediaIsolation/", "submodules/tg_owt",
+                       "submodules/tgcalls", "submodules/telegram-ios"]
+              paths += ["core-xprojects/" + name + "/" for name in ("calls", "openssl", "libopus", "ffmpeg", "libvpx", "OpenH264", "dav1d")]
+              git = checkout(source, "TelegramMessenger/telegram-macos", BASE, paths)
+              submodule(source, git, "submodules/tg_owt", "macosswift/tg_owt", "cb21243c395c3dc28642c19fb7e8d8fd6f01acae")
+              submodule(source, git, "submodules/tgcalls", "TelegramMessenger/tgcalls", "15d8b7405754b39d4165f87ed31a3039f1e770a7")
+              ios_paths = [".gitmodules", "build-system/lean/", "third-party/lean-runtime/", "third-party/mtproto-engine",
+                           "third-party/mozjpeg/", "third-party/opus/", "third-party/rnnoise/", "third-party/td/td"]
+              ios_paths += ["submodules/" + name + "/" for name in ("SSignalKit", "ManagedFile", "Utils/RangeSet", "Emoji",
+                            "MediaPreuploadRegistry", "SimBindRules", "TelegramUI/Components/RichTextEditor", "TelegramCore",
+                            "PasscodeCore", "Postbox", "MTProtoRustEngine", "WalletContext", "sqlcipher", "WebProxyTransport", "TelegramApi", "ffmpeg")]
+              ios_git = checkout(ios, "TelegramMessenger/Telegram-iOS", IOS, ios_paths)
+              submodule(ios, ios_git, "third-party/mtproto-engine", "TelegramMessenger/mtproto-engine", "21baadcd1cf22e088d8310c0d86767efb5abff77")
+              submodule(ios, ios_git, "third-party/td/td", "tdlib/td", "e894536b2f46caad93f997448d2daff9431b19dd")
+              print("Staging engine")
+              run(sys.executable, "-B", "tools/engine/stage.py", engine, cwd=source)
+              toolchain_versions(source, engine)
+              print("Building client_native")
+              run("cargo", "build", "--release", "--locked", "--manifest-path", "native/Cargo.toml", cwd=engine)
+              require((engine / "native/target/release/client_native.lib").is_file(), "Missing client_native.lib")
+              print("Building x64 calls and running the native probes")
+              run(sys.executable, "-B", "core-xprojects/calls/calls_windows.py", calls, "--arch", "x64", "--jobs", "4", cwd=source,
+                  build_logs=calls / "x64/build")
+              lib = calls / "x64/lib"
+              for filename in ("call_engine.dll", "call_engine.lib", "call_parts.dll"):
+                  require((lib / filename).stat().st_size > 0, "Missing " + filename)
+              os.environ.update(TELEGRAM_ENGINE=str(engine), CLIENT_CALLS_LIBRARY=str(lib), PATH=str(lib) + ";" + os.environ["PATH"])
+              print("Native probes passed with call_engine.dll, call_parts.dll and client_native.lib built.")
+              print("Prerequisites only. StoriesUI was not tested.")
+
+          if __name__ == "__main__":
+              try:
+                  main()
+              except (Exception, SystemExit) as failure:
+                  log(type(failure).__name__ + " " + str(failure))
+                  sys.exit(1)
