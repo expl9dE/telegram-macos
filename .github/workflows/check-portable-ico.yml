@@ -1,0 +1,75 @@
+name: Check portable ICO headers
+
+'on':
+  push:
+    branches: [expl9dE/check-portable-ico-headers]
+
+permissions: {}
+
+jobs:
+  package:
+    if: github.repository == 'expl9dE/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Fetch the public packages and test tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing push SHA' }
+          git init --quiet .
+          git config core.longpaths true
+          git config core.autocrlf false
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          git sparse-checkout set --no-cone '/packages/DocumentXPC/' '/packages/PlatformIsolation/' '/packages/PlatformServices/' '/packages/BoundedInflate/' '/packages/LoomTelegramAPI/' '/packages/LoomTelegram/' '/packages/Strings/' '/packages/Svg/' '/packages/SwiftMath/' '/tools/test-linux-parsers'
+          git fetch --no-tags --filter=blob:none --depth=1 origin $env:GITHUB_SHA
+          git checkout --detach FETCH_HEAD
+          $head = git rev-parse HEAD
+          if ($head -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          $pin = git rev-parse HEAD:packages/Loom
+          if ($pin -cne '7a1e98689ffacb55cad1cca0eea14e1a0fb39609') { throw 'Unexpected Loom pin' }
+          git init -q packages/Loom
+          git -C packages/Loom config core.longpaths true
+          git -C packages/Loom config core.autocrlf false
+          git -C packages/Loom fetch --quiet --depth=1 --no-tags https://github.com/TelegramMessenger/Loom.git $pin
+          git -C packages/Loom checkout -q --detach FETCH_HEAD
+          if ((git -C packages/Loom rev-parse HEAD) -cne $pin) { throw 'Unexpected Loom checkout' }
+          Write-Host "Testing $head on $([Environment]::OSVersion.VersionString)"
+
+      - name: Run the isolated DocumentXPC tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+          & $python --version
+          $prefix = @()
+          if ($IsWindows) {
+            $url = 'https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe'
+            $sha = 'EAD2FD8269437D2FBB993F076F05D04824A93B685F0D290D0CEDF4C35A51A525'
+            $installer = Join-Path $env:RUNNER_TEMP 'swift-6.4.4.exe'
+            Invoke-WebRequest -Uri $url -OutFile $installer
+            if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $sha) { throw 'Swift installer checksum mismatch' }
+            $process = Start-Process $installer -ArgumentList '-quiet', '-norestart' -PassThru -Wait
+            if ($process.ExitCode -ne 0) { throw "Swift installation failed with $($process.ExitCode)" }
+            $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
+            foreach ($key in 'DEVELOPER_DIR', 'SDKROOT', 'SWIFTSDKROOT', 'SWIFT_TOOLCHAIN') {
+              $value = [Environment]::GetEnvironmentVariable($key, 'User')
+              if (!$value) { $value = [Environment]::GetEnvironmentVariable($key, 'Machine') }
+              if ($value) { [Environment]::SetEnvironmentVariable($key, $value, 'Process') }
+            }
+            $version = swift --version | Out-String
+            Write-Host $version
+            if ($version -notmatch 'Swift version 6\.4\.4\b' -or $version -notmatch 'Target: x86_64-.*windows') { throw 'Unexpected Swift version or target' }
+          } elseif ($IsLinux) {
+            $image = 'swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64'
+            docker pull --quiet $image
+            $prefix = @('--prefix', "docker run --rm --network none --user $(id -u):$(id -g) --env HOME=/tmp --volume ${PWD}:${PWD} --workdir $PWD $image")
+          } else { throw 'Unexpected runner' }
+          & $python -B tools/test-linux-parsers DocumentProcessTests @prefix
