@@ -20,13 +20,16 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           base=7db3376f6f9f46a1cd3a21f31467e4ced41e782a
+          previous=b725a2aadc170f52939e9e68a99f1e2d385c3e82
           workflow=.github/workflows/check-input38-linux.yml
           source=packages/InputView/Sources/ChatInputText/UpdatedChatTextInputState.swift
           git init -q .
-          git fetch -q --no-tags --depth=2 https://github.com/expl9dE/telegram-macos.git "$GITHUB_SHA"
+          git fetch -q --no-tags --depth=3 https://github.com/expl9dE/telegram-macos.git "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$base"
+          test "$(git show -s --format=%P HEAD)" = "$previous"
+          test "$(git show -s --format=%P "$previous")" = "$base"
+          git diff --name-only -z "$previous" HEAD | cmp - <(printf '%s\0' "$workflow")
           git diff --name-only -z "$base" HEAD | cmp - <(printf '%s\0' "$workflow" "$source")
           for file in "$workflow" "$source"; do
             test "$(git ls-tree HEAD "$file" | cut -d' ' -f1)" = 100644
@@ -71,6 +74,8 @@ jobs:
         run: |
           set -euo pipefail
           export TELEGRAM_ENGINE="$RUNNER_TEMP/engine"
+          swift --version | python3 -c 'import re,sys; v = re.search(r"Swift version (\d+)\.(\d+)", sys.stdin.read()); sys.exit(0 if v and tuple(map(int, v.groups())) >= (6, 2) else 1)'
+          swift package --package-path packages/InputView dump-package | python3 -c 'import json,sys; sys.exit(0 if any(t["name"] == "ChatInputText" for t in json.load(sys.stdin)["targets"]) else 1)'
           swift test --package-path packages/InputView -j 3 2>&1 | tee "$RUNNER_TEMP/input.log"
           python3 - "$RUNNER_TEMP/input.log" <<'PY'
           import re
