@@ -108,6 +108,7 @@ public struct Updated_ChatTextInputState: Equatable {
         replacing(range, with: fragment, source: source, where: inherits)
     }
 
+    @inline(__always)
     private func replacing(_ range: Range<Int>, with fragment: Updated_ChatTextInputState, source: Int?, where inherits: (ChatTextInputAttribute) -> Bool) -> Updated_ChatTextInputState {
         let originalLength = length
         let range = range.clamped(to: 0 ..< originalLength)
@@ -115,10 +116,18 @@ public struct Updated_ChatTextInputState: Equatable {
         let delta = inserted - range.count
         let end = range.lowerBound + inserted
         var result: [ChatTextInputAttribute] = []
-        let canSplit = source == nil && inserted > 0 && range.lowerBound > 0 && range.upperBound < originalLength
-        let splitAllowance = canSplit ? min(attributes.count, 8) : 0
-        result.reserveCapacity(attributes.count + fragment.attributes.count + splitAllowance)
-        for attribute in attributes {
+        if source == nil && range.lowerBound == originalLength {
+            result = attributes
+        } else {
+            let canSplit = source == nil && inserted > 0 && range.lowerBound > 0 && range.upperBound < originalLength
+            let splitAllowance = canSplit ? min(attributes.count, 8) : 0
+            result.reserveCapacity(attributes.count + fragment.attributes.count + splitAllowance)
+            if canSplit {
+                result.append(contentsOf: attributes.prefix { $0.range.upperBound <= range.lowerBound })
+            }
+        }
+        for index in result.count ..< attributes.count {
+            let attribute = attributes[index]
             let bounds = attribute.range
             if inserted > 0, let source, bounds.contains(source), inherits(attribute) {
                 let upper = bounds.upperBound > range.upperBound ? bounds.upperBound + delta : end
