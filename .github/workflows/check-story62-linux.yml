@@ -1,0 +1,130 @@
+name: Verify StoriesUI on Linux
+
+'on':
+  push:
+    branches: [expl9dE/check-story62-linux]
+
+permissions: {}
+
+jobs:
+  stories:
+    if: github.repository == 'expl9dE/telegram-macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Verify the two files and fetch public dependencies
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          base=7e3bd0d940bc56a9198fba581f69214a5979b997
+          workflow=.github/workflows/check-story62-linux.yml
+          source=packages/StoriesUI/Sources/StoryContent/StoryContentContext.swift
+          git init -q .
+          git fetch -q --no-tags --depth=2 https://github.com/expl9dE/telegram-macos.git "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$base"
+          git diff --name-only -z "$base" HEAD | cmp - <(printf '%s\0' "$workflow" "$source")
+          for file in "$workflow" "$source"; do
+            test "$(git ls-tree HEAD "$file" | cut -d' ' -f1)" = 100644
+          done
+          echo "f781dc37530bd2804f9b080c7ec0bf1723bc9545c41a8874b56fee74dbb98591  $source" | sha256sum -c -
+          test -f submodules/BuildConfig/Package.swift
+          df -h . "$RUNNER_TEMP"
+          checkout_public() {
+            local dir=$1 repo=$2 sha=$3
+            git init -q "$dir"
+            git -C "$dir" remote add origin "https://github.com/TelegramMessenger/$repo.git"
+            git -C "$dir" config remote.origin.promisor true
+            git -C "$dir" config remote.origin.partialclonefilter blob:none
+            git -C "$dir" fetch -q --no-tags --filter=blob:none origin "$sha"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            echo "$repo $sha"
+          }
+          loom=d0e471f7903f220df2f627db5e064f20bb78bab8
+          ios=d97259c9d03100d284a1a1fe1da3428795872cfc
+          engine=21baadcd1cf22e088d8310c0d86767efb5abff77
+          test "$(git rev-parse HEAD:packages/Loom)" = "$loom"
+          sandbox=db919c1c0c4f1cb292eba3af17740a08448ada25
+          widget=0896b25387ca1a273e45a3ac86fa6c38ec2c1fc0
+          test "$(git rev-parse HEAD:third-party/widget-sandbox)" = "$sandbox"
+          test "$(git rev-parse HEAD:third-party/twidget)" = "$widget"
+          checkout_public third-party/widget-sandbox widget-sandbox "$sandbox"
+          checkout_public third-party/twidget twidget "$widget"
+          test -f third-party/widget-sandbox/Package.swift
+          test -f third-party/twidget/Package.swift
+          checkout_public packages/Loom Loom "$loom"
+          checkout_public submodules/telegram-ios Telegram-iOS "$ios"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD:third-party/mtproto-engine)" = "$engine"
+          checkout_public submodules/telegram-ios/third-party/mtproto-engine mtproto-engine "$engine"
+          git -C submodules/telegram-ios rev-parse --verify '52a7bbfe55^'
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          git submodule update --init -- submodules/tg_owt submodules/tgcalls
+          git -C submodules/telegram-ios config submodule.third-party/td/td.url https://github.com/tdlib/td.git
+          git -C submodules/telegram-ios submodule update --init -- third-party/td/td
+          check_pin() {
+            local parent=$1 path=$2 sha=$3
+            test "$(git -C "$parent" rev-parse "HEAD:$path")" = "$sha"
+            test "$(git -C "$parent/$path" rev-parse HEAD)" = "$sha"
+            test "$(git -C "$parent" submodule status -- "$path" | cut -c1)" = ' '
+          }
+          check_pin . submodules/tg_owt cb21243c395c3dc28642c19fb7e8d8fd6f01acae
+          check_pin . submodules/tgcalls 15d8b7405754b39d4165f87ed31a3039f1e770a7
+          check_pin submodules/telegram-ios third-party/td/td e894536b2f46caad93f997448d2daff9431b19dd
+      - name: Prepare the engine and native library
+        run: |
+          set -euo pipefail
+          swift --version
+          swift --version | python3 -c 'import re,sys; v = re.search(r"Swift version (\d+)\.(\d+)", sys.stdin.read()); sys.exit(0 if v and tuple(map(int, v.groups())) >= (6, 2) else 1)'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ca-certificates git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev \
+            libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          rustup toolchain install 1.96.1 --profile minimal
+          export TELEGRAM_ENGINE="$RUNNER_TEMP/engine"
+          df -h . "$RUNNER_TEMP"
+          python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE"
+          df -h . "$RUNNER_TEMP"
+          cd "$TELEGRAM_ENGINE"
+          cargo +1.96.1 build --release --locked --manifest-path native/Cargo.toml
+      - name: Build the call engine for StoriesUI
+        run: |
+          set -euo pipefail
+          df -h . "$RUNNER_TEMP"
+          python3 -B core-xprojects/calls/calls.py "$RUNNER_TEMP/calls" --arch x64 --jobs 3
+          (cd "$RUNNER_TEMP/calls/x64/lib" && sha256sum -c ../SHA256SUMS)
+          df -h . "$RUNNER_TEMP"
+      - name: Run StoriesUI and verify tests for preloading and refreshing
+        run: |
+          set -euo pipefail
+          export TELEGRAM_ENGINE="$RUNNER_TEMP/engine"
+          export CLIENT_CALLS_LIBRARY="$RUNNER_TEMP/calls/x64/lib"
+          test -s "$CLIENT_CALLS_LIBRARY/libcall_engine.so"
+          df -h . "$RUNNER_TEMP"
+          swift package --package-path packages/StoriesUI dump-package | python3 -c 'import json,sys; sys.exit(0 if {"StoryContent","StoryContentTests"} <= {t["name"] for t in json.load(sys.stdin)["targets"]} else 1)'
+          status=0
+          swift test --package-path packages/StoriesUI -j 3 2>&1 | tee "$RUNNER_TEMP/stories.log" || status=$?
+          echo "f781dc37530bd2804f9b080c7ec0bf1723bc9545c41a8874b56fee74dbb98591  packages/StoriesUI/Sources/StoryContent/StoryContentContext.swift" | sha256sum -c - || status=1
+          python3 - "$RUNNER_TEMP/stories.log" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+          lines = Path(sys.argv[1]).read_text().splitlines()
+          print("Skipped test cases:", sum(bool(re.match(r"Test Case '[^']+' skipped\b", line)) for line in lines))
+          for method in (
+              "StoryMediaPreloadTests.testPreloadingRetainsOverlappingStoriesAndReplacesChangedMedia",
+              "StoryContentContextTests.testTheNextStoriesArePreloadedAcrossPeople",
+              "StoryContentContextTests.testViewsOfOwnStoriesAreRefreshed",
+              "StoryContentRulesTests.testStorySearchPreloadsEachAuthorsMediaAndRefreshesOnlyOwnViews",
+          ):
+              case = re.compile(r"Test Case '(?:StoryContentTests\.)?" + re.escape(method) + r"' passed \(.+ seconds?\)\.?")
+              if not any(case.fullmatch(line) for line in lines):
+                  sys.exit("Missing passing test: " + method)
+              print(method, "passed")
+          PY
+          exit "$status"
