@@ -1,0 +1,94 @@
+name: Verify Windows helper resources
+'on':
+  push:
+    branches: [expl9dE/check-win73]
+permissions: {}
+jobs:
+  helpers:
+    if: github.repository == 'expl9dE/telegram-macos'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Exercise Windows cache recovery on both revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=67bb6420d164a92f0706f3c966ab389573dffad6
+          git init -q
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          git -c protocol.version=2 fetch -q --no-tags --filter=blob:none --depth=2 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$base"
+          git diff --name-only "$base" FETCH_HEAD > paths
+          diff -u - paths <<'FILES'
+          .github/workflows/check-win73.yml
+          packages/TelegramHost/build.py
+          packages/TelegramHost/test_build.py
+          FILES
+          mkdir fixture
+          git -c core.autocrlf=false archive "$GITHUB_SHA" packages/TelegramHost/build.py packages/TelegramHost/test_build.py packages/TelegramHost/linked.py packages/TelegramHost/mac.py packages/TelegramHost/requirements.py tools/package-app/package.py core-xprojects/stamp.py | tar -xf - -C fixture
+          git show "$base:packages/TelegramHost/build.py" > original.py
+          cp fixture/packages/TelegramHost/build.py candidate.py
+          sha256sum -c - <<'HASHES'
+          73ec9030dd4c7b41d6a47321b7a23058b3731a447f867ec766b40f353feb059c  original.py
+          ab1630f59aef7160fb30370c615132949c3fc8f69121ebc15c3cbe51d147cfa4  candidate.py
+          ca73160f08f5e62cde8d265ce09c92d76d09307559e7b573e9f9c336e7267d53  fixture/packages/TelegramHost/test_build.py
+          HASHES
+          python -B -c "import platform,sys; print(platform.platform(),sys.version); sys.exit(platform.system() != 'Windows')"
+          cd fixture/packages/TelegramHost
+          for ref in original candidate; do
+            cp "../../../$ref.py" build.py
+            echo "$ref"
+            python -B - "$ref" <<'PY'
+          import sys
+          import unittest
+          from test_build import BuildTests
+          suite = unittest.TestSuite(BuildTests(name) for name in unittest.defaultTestLoader.getTestCaseNames(BuildTests) if name.startswith("test_windows_") or name == "test_the_resources_of_a_program_come_with_it")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if result.testsRun != 5 or result.errors or result.skipped:
+              raise SystemExit("Unexpected test inventory or error")
+          if sys.argv[1] == "original":
+              failures = {case._testMethodName: trace for case, trace in result.failures}
+              if len(failures) != 3 or not all(name.startswith("test_windows_") for name in failures):
+                  raise SystemExit("Expected three regressions")
+              if not any("'one' != 'two'" in trace for trace in failures.values()) or sum("SystemExit not raised" in trace for trace in failures.values()) != 2:
+                  raise SystemExit("Different regression")
+          elif not result.wasSuccessful():
+              raise SystemExit("Windows restoration failed")
+          PY
+            python -B - <<'PY'
+          import os
+          import platform
+          import statistics
+          import time
+          from test_build import BuildTests
+          print(platform.system(), platform.machine(), os.cpu_count(), "logical processors", platform.python_version())
+          fixture = BuildTests()
+          try:
+              fixture.setUp()
+              fixture.shared_windows_build()
+              for scene, path, expected in [
+                  ("warm", None, []),
+                  ("screen", "packages/Screens/Sources/Screens/code.swift", []),
+                  ("loom", "packages/Loom/Sources/Bytes/code.swift", ["PhotoService", "FilmService"]),
+              ]:
+                  times = []
+                  for i in range(4):
+                      if path:
+                          fixture.write(path, str(i))
+                      start = time.perf_counter()
+                      built = fixture.helpers()
+                      elapsed = time.perf_counter() - start
+                      fixture.assertEqual(built, expected)
+                      if i:
+                          times.append(round(1000 * elapsed, 1))
+                  print(scene, "ms", times, "median", statistics.median(times), "helpers", len(expected))
+          finally:
+              fixture.doCleanups()
+          PY
+            cmp build.py "../../../$ref.py"
+          done
+          sha256sum -c - <<'HASHES'
+          ab1630f59aef7160fb30370c615132949c3fc8f69121ebc15c3cbe51d147cfa4  build.py
+          ca73160f08f5e62cde8d265ce09c92d76d09307559e7b573e9f9c336e7267d53  test_build.py
+          HASHES
