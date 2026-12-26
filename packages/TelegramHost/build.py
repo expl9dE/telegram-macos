@@ -407,6 +407,8 @@ def main():
     last.unlink(missing_ok=True)
     if options.only_app and SYSTEM != "Darwin":
         check_helpers(helpers)
+        calls = CALL_ENGINE / architecture()
+        checked = stamp.saved(calls)
     if SYSTEM == "Darwin":
         os.environ |= {"MACOSX_DEPLOYMENT_TARGET": mac.DEPLOYMENT, "LOOM_PORTABLE": "1", "CARGO_PROFILE_RELEASE_STRIP": "false"}
     run("cargo", "build", "--release", "--jobs", options.jobs, "--target-dir", engine / "native/target", cwd=engine / "native")
@@ -415,6 +417,11 @@ def main():
         call_engine(options.jobs)
         rust_library("speech-native/speech-native/build.sh", "telegram_speech", "third-party/speech-native", ROOT / "third-party/speech-native", ROOT / "core-xprojects/speech-native/build")
     folders, information = variables(engine), app_information(PACKAGE, options.configuration.capitalize())
+    if options.only_app and SYSTEM != "Darwin":
+        current, unfinished = stamp.saved(calls), (calls / stamp.UNFINISHED).is_file()
+        if current != checked or unfinished:
+            first = f"Set {calls} aside and run" if not current and not unfinished and (calls / "SHA256SUMS").is_file() else "Run"
+            sys.exit(f"--only-app cannot reuse the helpers because the call engine for {calls.name} changed during the build. {first} build.py once without --only-app")
     flags = ["--manifest-cache", "none", "--configuration", options.configuration, "--jobs", options.jobs, "-Xswiftc", "-D" + information["SOURCE"], *VISUAL_STUDIO]
     if SYSTEM == "Windows":
         shutil.copyfile(LIBRARY / "loom_gpui.dll.lib", LIBRARY / "loom_gpui.lib")
