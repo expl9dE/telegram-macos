@@ -109,12 +109,14 @@ public struct Updated_ChatTextInputState: Equatable {
     }
 
     private func replacing(_ range: Range<Int>, with fragment: Updated_ChatTextInputState, source: Int?, where inherits: (ChatTextInputAttribute) -> Bool) -> Updated_ChatTextInputState {
-        let range = range.clamped(to: 0 ..< length)
+        let originalLength = length
+        let range = range.clamped(to: 0 ..< originalLength)
         let inserted = fragment.length
         let delta = inserted - range.count
         let end = range.lowerBound + inserted
         var result: [ChatTextInputAttribute] = []
-        let splitAllowance = source == nil && inserted > 0 ? min(attributes.count, 8) : 0
+        let canSplit = source == nil && inserted > 0 && range.lowerBound > 0 && range.upperBound < originalLength
+        let splitAllowance = canSplit ? min(attributes.count, 8) : 0
         result.reserveCapacity(attributes.count + fragment.attributes.count + splitAllowance)
         for attribute in attributes {
             let bounds = attribute.range

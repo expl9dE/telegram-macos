@@ -20,25 +20,27 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           base=7db3376f6f9f46a1cd3a21f31467e4ced41e782a
+          fourth=ca45d4f5ec751274a2dd06babab04164dadf2939
           previous=da16033b80b30bf72eac94884837a0c6f78778c6
           second=2adf9251aebae294ba8c10c84b6f7174c0a1a3ef
           initial=b725a2aadc170f52939e9e68a99f1e2d385c3e82
           workflow=.github/workflows/check-input38-linux.yml
           source=packages/InputView/Sources/ChatInputText/UpdatedChatTextInputState.swift
           git init -q .
-          git fetch -q --no-tags --depth=5 https://github.com/expl9dE/telegram-macos.git "$GITHUB_SHA"
+          git fetch -q --no-tags --depth=6 https://github.com/expl9dE/telegram-macos.git "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$previous"
+          test "$(git show -s --format=%P HEAD)" = "$fourth"
+          test "$(git show -s --format=%P "$fourth")" = "$previous"
           test "$(git show -s --format=%P "$previous")" = "$second"
           test "$(git show -s --format=%P "$second")" = "$initial"
           test "$(git show -s --format=%P "$initial")" = "$base"
-          git diff --name-only -z "$previous" HEAD | cmp - <(printf '%s\0' "$workflow" "$source")
+          git diff --name-only -z "$fourth" HEAD | cmp - <(printf '%s\0' "$workflow" "$source")
           git diff --name-only -z "$base" HEAD | cmp - <(printf '%s\0' "$workflow" "$source")
           for file in "$workflow" "$source"; do
             test "$(git ls-tree HEAD "$file" | cut -d' ' -f1)" = 100644
           done
-          echo "6c77c391ea5828072b5f544f36447f6a6a8e70c91294f49cc1ba9e3ea4ac0999  $source" | sha256sum -c -
+          echo "ccea559e5c510fe47be5ddf9a721e6810eb7b6a2778468583583383207162d8a  $source" | sha256sum -c -
           test -f submodules/BuildConfig/Package.swift
           df -h .
           checkout_public() {
@@ -82,7 +84,7 @@ jobs:
           swift --version | python3 -c 'import re,sys; v = re.search(r"Swift version (\d+)\.(\d+)", sys.stdin.read()); sys.exit(0 if v and tuple(map(int, v.groups())) >= (6, 2) else 1)'
           swift package --package-path packages/InputView dump-package | python3 -c 'import json,sys; sys.exit(0 if any(t["name"] == "ChatInputText" for t in json.load(sys.stdin)["targets"]) else 1)'
           swift test --package-path packages/InputView -j 3 2>&1 | tee "$RUNNER_TEMP/input.log"
-          echo "6c77c391ea5828072b5f544f36447f6a6a8e70c91294f49cc1ba9e3ea4ac0999  packages/InputView/Sources/ChatInputText/UpdatedChatTextInputState.swift" | sha256sum -c -
+          echo "ccea559e5c510fe47be5ddf9a721e6810eb7b6a2778468583583383207162d8a  packages/InputView/Sources/ChatInputText/UpdatedChatTextInputState.swift" | sha256sum -c -
           python3 - "$RUNNER_TEMP/input.log" <<'PY'
           import re
           import sys
