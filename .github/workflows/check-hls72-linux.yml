@@ -1,0 +1,69 @@
+name: Check HLS append scenarios on Linux
+'on':
+  push:
+    branches: [expl9dE/check-hls72-linux]
+permissions: {}
+jobs:
+  hls:
+    if: github.repository == 'expl9dE/telegram-macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Compare both HLS test runs
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=cb2cb08cac781bc0762110a96b3d9c24f88001ea
+          git init -q
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          git -c protocol.version=2 fetch -q --no-tags --filter=blob:none --depth=2 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$base"
+          cat >"$RUNNER_TEMP/changed" <<'FILES'
+          .github/workflows/check-hls72-linux.yml
+          packages/HLSPlayback/Tests/HLSPlaybackTests/HLSPlaybackControllerControlTests.swift
+          packages/HLSPlayback/Tests/HLSPlaybackTests/HLSPlaybackControllerPipelineTests.swift
+          packages/HLSPlayback/Tests/HLSPlaybackTests/HLSPlaybackControllerStartTests.swift
+          packages/HLSPlayback/Tests/HLSPlaybackTests/Support/SimulatedEnvironment.swift
+          FILES
+          git diff --name-only "$base" FETCH_HEAD | cmp - "$RUNNER_TEMP/changed"
+          cat >"$RUNNER_TEMP/hashes" <<'SUMS'
+          fa1ac00668e4c4731968bda99648114ada55038bf3d76a1856422e7815078ada  packages/HLSPlayback/Tests/HLSPlaybackTests/HLSPlaybackControllerControlTests.swift
+          2d563c948e232b18f294c568168a6a23a613fa8e45506cba1e868f51a584d189  packages/HLSPlayback/Tests/HLSPlaybackTests/HLSPlaybackControllerPipelineTests.swift
+          40195688ac17ff64e72a5b01fcafd26c0a85e9c12224ba3352ef46704bfa5dea  packages/HLSPlayback/Tests/HLSPlaybackTests/HLSPlaybackControllerStartTests.swift
+          ecd0debb52bedfb7cd485c2f1b6eb5d419d0497516571a73957b4646f891fa53  packages/HLSPlayback/Tests/HLSPlaybackTests/Support/SimulatedEnvironment.swift
+          SUMS
+          swift --version
+          for variant in base after; do
+            ref="$base"
+            if [[ "$variant" = after ]]; then ref="$GITHUB_SHA"; fi
+            mkdir "$variant"
+            git archive "$ref" packages/HLSPlayback | tar -xf - -C "$variant"
+            if [[ "$variant" = after ]]; then (cd after && sha256sum -c "$RUNNER_TEMP/hashes"); fi
+            swift test --package-path "$variant/packages/HLSPlayback" -j 3 2>&1 | tee "$variant.log"
+          done
+          (cd after && sha256sum -c "$RUNNER_TEMP/hashes")
+          python3 - <<'PY'
+          import hashlib, pathlib, re
+          for variant in ('base', 'after'):
+              text = pathlib.Path(variant + '.log').read_text()
+              tests = re.findall(r"^Test Case '(?:HLSPlaybackTests\.)?(\w+\.test\w+)' passed \(", text, re.M)
+              if len(tests) != 237 or len(set(tests)) != 237:
+                  raise SystemExit('Missing or repeated XCTest cases')
+              if not re.search(r'^\s*Executed 237 tests, with 0 failures \(0 unexpected\)', text, re.M):
+                  raise SystemExit('Unexpected total')
+              if re.search(r"^Test Case '[^']+' (?:failed|skipped)\b", text, re.M):
+                  raise SystemExit('Failed or skipped case')
+              digest = hashlib.sha256(('\n'.join(sorted(tests)) + '\n').encode()).hexdigest()
+              if digest != '568f638b4b6385bc971c33753146538539422c84691895f3eab0d180bae41edf':
+                  raise SystemExit('Different test inventory')
+              for case in (
+                  'HLSPlaybackControllerControlTests.testManualSwitchDuringAppendFlushesAfterItLands',
+                  'HLSPlaybackControllerPipelineTests.testAManualSwitchDuringAnAppendLoadsFromThePlayhead',
+                  'HLSPlaybackControllerStartTests.testProbedEndShortfallDoesNotReloadACoveredSegment',
+                  'HLSPlaybackControllerStartTests.testDelayedAppendsKeepOneSegmentInFlight',
+              ):
+                  if case not in tests:
+                      raise SystemExit('Missing ' + case)
+              print(variant, len(tests), digest)
+          PY
