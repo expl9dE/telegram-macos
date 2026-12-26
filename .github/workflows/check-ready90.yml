@@ -1,0 +1,105 @@
+name: Check ready helpers on a no-change build
+'on':
+  push:
+    branches: [expl9dE/check-ready90]
+permissions: {}
+jobs:
+  helpers:
+    if: github.repository == 'expl9dE/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    steps:
+      - name: Exercise only-app on both revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=2cc5684274c169960c35e862fd00d48bda36639b
+          git init -q
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          git -c protocol.version=2 fetch -q --no-tags --filter=blob:none --depth=2 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$base"
+          git diff --name-only "$base" FETCH_HEAD > paths
+          diff -u - paths <<'FILES'
+          .github/workflows/check-ready90.yml
+          packages/TelegramHost/build.py
+          packages/TelegramHost/test_build.py
+          FILES
+          mkdir fixture
+          git -c core.autocrlf=false archive "$GITHUB_SHA" packages/TelegramHost/{build,test_build,linked,mac,requirements,unchanged}.py tools/package-app/package.py core-xprojects/stamp.py | tar -xf - -C fixture
+          git show "$base:packages/TelegramHost/build.py" > original.py
+          cp fixture/packages/TelegramHost/build.py candidate.py
+          sha256sum -c - <<'HASHES'
+          d328af8b73cbbc48941091a0d4a9814ba75569ace9227d19c0bb238aaf03f9e9  original.py
+          6c2631d3a472981edfd325418889e20369368d999062b754e69944843479db0d  candidate.py
+          156cecc61495c0725d0c23caf14b04cda274cabd0aa96e4488ab1de88f8b4eda  fixture/packages/TelegramHost/test_build.py
+          HASHES
+          cd fixture/packages/TelegramHost
+          for ref in original candidate; do
+            cp "../../../$ref.py" build.py
+            echo "$ref"
+            python -B - "$ref" <<'PY'
+          import os
+          import platform
+          import sys
+          import unittest
+          from test_build import BuildTests
+          print(platform.platform(), platform.machine(), os.cpu_count(), "logical processors", platform.python_version(), flush=True)
+          if platform.system() != os.environ["RUNNER_OS"]:
+              raise SystemExit("Wrong host")
+          missing = ["test_an_unchanged_app_still_needs_the_ready_helpers", "test_an_unchanged_windows_app_still_needs_the_ready_helpers"]
+          unknown = "test_a_helper_without_a_fingerprint_keeps_the_app_from_skipping_the_next_build"
+          names = missing + [unknown, "test_only_the_app_needs_helpers_of_the_same_sources", "test_what_has_no_fingerprint_is_built_every_time", "test_a_second_run_builds_nothing_and_an_empty_folder_gets_the_ready_programs"]
+          suite = unittest.TestSuite(BuildTests(name) for name in names)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if result.testsRun != len(names) or result.errors or result.skipped:
+              raise SystemExit("Unexpected inventory, error or skip")
+          if sys.argv[1] == "original":
+              failures = {case._testMethodName: trace for case, trace in result.failures}
+              if set(failures) != set(missing + [unknown]) or any("SystemExit not raised" not in failures[name] for name in missing) or "PhotoService" not in failures[unknown]:
+                  raise SystemExit("Incorrect baseline failure")
+          elif not result.wasSuccessful():
+              raise SystemExit("Unexpected failure on candidate")
+          PY
+            python -B - <<'PY'
+          import statistics
+          import sys
+          import time
+          from test_build import BuildTests
+          fixture = BuildTests()
+          try:
+              fixture.setUp()
+              if sys.platform == "win32":
+                  fixture.shared_windows_build()
+              fixture.build_program()
+              fixture.assertEqual(fixture.build_program(), [])
+              for scene, path, expected in [
+                  ("warm", None, []),
+                  ("screen", "packages/Screens/Sources/Screens/code.swift", ["cargo"]),
+                  ("loom", "packages/Loom/Sources/Bytes/code.swift", ["cargo", "PhotoService", "FilmService"]),
+              ]:
+                  times = []
+                  for i in range(6):
+                      if path:
+                          fixture.write(path, str(i))
+                          (fixture.ready.parent / "last-build.json").unlink()
+                      start = time.perf_counter()
+                      built = fixture.build_program()
+                      elapsed = time.perf_counter() - start
+                      fixture.assertEqual(built, expected)
+                      if i:
+                          times.append(round(1000 * elapsed, 1))
+                  print(scene, "ms", times, "median", statistics.median(times), "helpers", len([name for name in expected if name != "cargo"]))
+          finally:
+              fixture.doCleanups()
+          PY
+            cmp build.py "../../../$ref.py"
+          done
+          sha256sum -c - <<'HASHES'
+          6c2631d3a472981edfd325418889e20369368d999062b754e69944843479db0d  build.py
+          156cecc61495c0725d0c23caf14b04cda274cabd0aa96e4488ab1de88f8b4eda  test_build.py
+          HASHES
