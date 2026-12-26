@@ -212,6 +212,66 @@ class BuildTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "older: FilmService[.] Run build.py once without it"):
             self.check()
 
+    @patch.dict(os.environ)
+    def test_only_app_rejects_helpers_if_the_call_engine_changed_during_the_build(self):
+        calls = self.root / "core-xprojects/calls/build"
+        active = calls / build.architecture()
+        other = calls / ("arm64" if active.name == "x64" else "x64")
+        self.write("packages/Films/Package.swift", 'let calls = ProcessInfo.processInfo.environment["CLIENT_CALLS_LIBRARY"]')
+        self.write(active / stamp.NAME, "libraries\nengine-a\n")
+        self.write(active / "SHA256SUMS", "sums")
+        self.write(other / stamp.NAME, "other")
+        self.write("lib/loom_gpui.dll.lib", "gpui")
+        arguments = ["build.py", "--only-app", "--unchecked", "--engine", str(self.root / "engine"), "--scratch", str(self.ready.parent)]
+
+        def start(change, expected, early=False):
+            def engine(jobs=None):
+                change(jobs)
+                return active / "lib"
+
+            build.tracked.cache_clear()
+            run = Mock(return_value=self.version)
+            launch = Mock(side_effect=SystemExit("building app"))
+            record = self.ready.parent / "last-build.json"
+            record.write_text("{}")
+            with patch.object(sys, "argv", arguments), patch.object(build, "check_helpers", wraps=build.check_helpers) as check, \
+                    patch.multiple(build, run=run, call_engine=Mock(side_effect=engine), build_app=launch, inputs=lambda *_: "inputs",
+                                   app_information=lambda *_: {"SOURCE": "DEBUG"}, LIBRARY=self.root / "lib", windows_resource=lambda *_: "resource",
+                                   place_helpers=Mock()), patch.object(build.unchanged, "finish") as finish:
+                with self.assertRaisesRegex(SystemExit, expected) as stopped:
+                    build.main()
+                check.assert_called_once_with(self.ready)
+                if early:
+                    build.call_engine.assert_not_called()
+                    self.assertFalse(any(call.args[0] == "cargo" for call in run.call_args_list))
+                self.assertEqual(launch.call_count, int(expected == "building app"))
+                build.place_helpers.assert_not_called()
+                finish.assert_not_called()
+                self.assertFalse(record.exists())
+                return str(stopped.exception)
+
+        with patch.object(build, "CALL_ENGINE", calls):
+            if sys.platform == "win32":
+                self.shared_windows_build()
+            else:
+                self.helpers()
+            retry = r"--only-app.*call engine.*build.py.*without"
+            start(lambda jobs: jobs or (active / stamp.NAME).write_text("libraries\nengine-b\n"), retry)
+            (active / stamp.NAME).write_text("libraries\nengine-a\n")
+            start(lambda jobs: jobs and (active / stamp.NAME).write_text("libraries\nengine-b\n"), retry)
+            start(lambda _: None, "older: FilmService[.]", early=True)
+            self.assertEqual(self.helpers(), ["FilmService"])
+            start(lambda jobs: jobs or (active / stamp.UNFINISHED).touch(), retry)
+            (active / stamp.UNFINISHED).unlink()
+            message = start(lambda jobs: jobs or (active / stamp.NAME).unlink(), retry)
+            self.assertIn(str(active), message)
+            self.assertNotIn("Remove", message)
+            self.assertEqual(stamp.saved(other), ["other"])
+            active.rename(self.root / "saved")
+            self.write(active / stamp.NAME, "libraries\nengine-c\n")
+            self.assertEqual(self.helpers(), ["FilmService"])
+            start(lambda _: (other / stamp.NAME).write_text("updated"), "building app")
+
     def test_active_architecture_stamp_decides_when_multiple_architectures_exist(self):
         self.write("packages/Films/Package.swift", 'let calls = ProcessInfo.processInfo.environment["CLIENT_CALLS_LIBRARY"]')
         self.write("core-xprojects/calls/build/arm64/stamp", "arm-one")
