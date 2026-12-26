@@ -72,12 +72,17 @@ class Code:
         names = [self.bindings.get(name, name) for name in header.get("libraries", [])] + re.findall(r'^\s*meta host = "([^"]+)"', source, re.M)
         needed = []
         for name in names:
+            declaration = "class " + name.split(".")[-1]
+            pattern = re.compile(r"^(?:\w+ )*" + re.escape(declaration) + r"\b", re.M)
             for text in self.linked.values():
-                start = re.search(r"\bclass " + name.split(".")[-1] + r"\b", text)
-                body = start and re.search(r"init\?\(_ \w+: LoomScreenArguments\) \{(.*?)\n    \}", text[start.start():], re.S)
+                start = declaration in text and pattern.search(text)
+                if not start:
+                    continue
+                host = re.split(r"\n(?=[^\s#])", text[start.end():], maxsplit=1)[0]
+                body = re.search(r"\n    (?:\w+ )*init\?\(_ (\w+): LoomScreenArguments\) \{(.*?)\n    \}", host, re.S)
                 if body:
-                    guards = " ".join(re.findall(r"guard (.*?) else", body[1], re.S))
-                    needed += re.findall(r'let \w+(?:: [^=]+?)? = arguments\.(?:native|peer)\("(\w+)"[^)]*\)(?!\s*\?\?)', guards)
+                    guards = " ".join(re.findall(r"guard (.*?) else", body[2], re.S))
+                    needed += re.findall(r'let \w+(?:: [^=]+?)? = ' + body[1] + r'\.(?:native|peer)\("(\w+)"[^)]*\)(?!\s*\?\?)', guards)
         return sorted(set(needed) - set(PEERS) - {"peer"})
 
     def unset(self):
@@ -226,7 +231,7 @@ class Program:
                 return opened
 
 
-def reason(page, header, needed):
+def reason(page, header, source, code):
     log = page["log"]
     if page["end"] == "hangs":
         return "hangs"
@@ -237,6 +242,8 @@ def reason(page, header, needed):
         bound = next((line for line in log if "is bound to" in line), None)
         if bound:
             return "no: `" + bound.split("is bound to ")[1].split(",")[0] + "` is not in the program"
+        absent = [name for name in header.get("requires", []) if name != "account" and name not in PEERS]
+        needed = absent or code.natives(header, source)
         return "no: needs " + names(needed) + " from its caller" if needed else "no: its library refuses the sample account"
     return "yes"
 
@@ -264,10 +271,9 @@ def differs(day, night):
 
 def row(page, header, source, code):
     errors = sorted({line for line in page["log"] if line and not NOISE.search(line) and "is bound to" not in line and not re.search(r"Fatal error|\*\*\* ", line)}) if page["end"] != "crashes" else []
-    absent = [name for name in header.get("requires", []) if name != "account" and name not in PEERS]
     places = {name: code.place(name)[0] for name in page.get("missing", [])}
     given = sorted(name for name, place in places.items() if place == "caller")
-    return reason(page, header, absent or code.natives(header, source)), shows(page), sorted(set(places) - set(given)), given, sorted(page["actions"]), errors[:4]
+    return reason(page, header, source, code), shows(page), sorted(set(places) - set(given)), given, sorted(page["actions"]), errors[:4]
 
 
 def cell(text):
