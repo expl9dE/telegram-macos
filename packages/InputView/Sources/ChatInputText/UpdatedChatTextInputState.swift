@@ -112,29 +112,27 @@ public struct Updated_ChatTextInputState: Equatable {
         let range = range.clamped(to: 0 ..< length)
         let inserted = fragment.length
         let delta = inserted - range.count
+        let end = range.lowerBound + inserted
         var result: [ChatTextInputAttribute] = []
-        result.reserveCapacity(attributes.count + fragment.attributes.count)
+        let splitAllowance = source == nil && inserted > 0 ? min(attributes.count, 8) : 0
+        result.reserveCapacity(attributes.count + fragment.attributes.count + splitAllowance)
         for attribute in attributes {
             let bounds = attribute.range
             if inserted > 0, let source, bounds.contains(source), inherits(attribute) {
-                let upper = bounds.upperBound > range.upperBound ? bounds.upperBound + delta : range.lowerBound + inserted
+                let upper = bounds.upperBound > range.upperBound ? bounds.upperBound + delta : end
                 result.append(attribute.updateRange(min(bounds.lowerBound, range.lowerBound) ..< upper))
             } else if bounds.upperBound <= range.lowerBound {
                 result.append(attribute)
             } else if bounds.lowerBound >= range.upperBound {
                 result.append(attribute.updateRange(bounds.lowerBound + delta ..< bounds.upperBound + delta))
+            } else if inserted == 0 && bounds.lowerBound < range.lowerBound && bounds.upperBound > range.upperBound {
+                result.append(attribute.updateRange(bounds.lowerBound ..< bounds.upperBound + delta))
             } else {
-                let hasLeft = bounds.lowerBound < range.lowerBound
-                let hasRight = bounds.upperBound > range.upperBound
-                if hasLeft && hasRight && inserted == 0 {
-                    result.append(attribute.updateRange(bounds.lowerBound ..< bounds.upperBound + delta))
-                } else {
-                    if hasLeft {
-                        result.append(attribute.updateRange(bounds.lowerBound ..< range.lowerBound))
-                    }
-                    if hasRight {
-                        result.append(attribute.updateRange(range.upperBound + delta ..< bounds.upperBound + delta))
-                    }
+                if bounds.lowerBound < range.lowerBound {
+                    result.append(attribute.updateRange(bounds.lowerBound ..< range.lowerBound))
+                }
+                if bounds.upperBound > range.upperBound {
+                    result.append(attribute.updateRange(end ..< bounds.upperBound + delta))
                 }
             }
         }
@@ -142,7 +140,6 @@ public struct Updated_ChatTextInputState: Equatable {
             result.append(attribute.updateRange(attribute.range.lowerBound + range.lowerBound ..< attribute.range.upperBound + range.lowerBound))
         }
         let text = string.replacingUnits(in: range, with: fragment.string)
-        let end = range.lowerBound + inserted
         return Updated_ChatTextInputState(string: text, attributes: result, selectionRange: end ..< end)
     }
 
