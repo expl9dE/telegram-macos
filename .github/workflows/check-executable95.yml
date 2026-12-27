@@ -1,0 +1,178 @@
+name: Check executable helper copies
+'on':
+  push:
+    branches: [expl9dE/check-executable95]
+permissions: {}
+jobs:
+  helpers:
+    if: github.repository == 'expl9dE/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    steps:
+      - name: Exercise helper permissions on both revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=ba64b4f5f04e18f6000ebb4991a36a0e35b31eeb
+          git init -q
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          git -c protocol.version=2 fetch -q --no-tags --filter=blob:none --depth=2 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$base"
+          git diff --name-only "$base" FETCH_HEAD > paths
+          diff -u - paths <<'FILES'
+          .github/workflows/check-executable95.yml
+          packages/TelegramHost/build.py
+          packages/TelegramHost/test_build.py
+          FILES
+          mkdir fixture
+          git -c core.autocrlf=false archive "$GITHUB_SHA" packages/TelegramHost/{build,test_build,linked,mac,requirements,unchanged}.py tools/package-app/package.py core-xprojects/stamp.py | tar -xf - -C fixture
+          git show "$base:packages/TelegramHost/build.py" > original-build.py
+          cp fixture/packages/TelegramHost/build.py candidate-build.py
+          sha256sum -c - <<'HASHES'
+          821325bfcf1ba07e3d1dd26680660bc9055a17f78c15235ea15896779678cf43  original-build.py
+          7be29fec8cff939c1db585e893f9033da6d92e8e15db08578fa0fe330cec41c5  candidate-build.py
+          245ae591a6c5bd34929baed74f3172f0bab13eb99eeecbd1372f299baf235e1e  fixture/packages/TelegramHost/test_build.py
+          HASHES
+          cd fixture/packages/TelegramHost
+          for ref in original candidate; do
+            cp "../../../$ref-build.py" build.py
+            echo "$ref"
+            python -B - "$ref" <<'PY'
+          import os
+          import platform
+          import shutil
+          import statistics
+          import subprocess
+          import sys
+          import time
+          import unittest
+          from pathlib import Path
+          from unittest.mock import patch
+          import build
+          from test_build import BuildTests
+
+          print(platform.platform(), platform.machine(), os.cpu_count(), "logical processors", platform.python_version(), flush=True)
+          if platform.system() != os.environ["RUNNER_OS"]:
+              raise SystemExit("Wrong host")
+          baseline = sys.argv[1] == "original"
+          linux = sys.platform == "linux"
+          cases = ["test_a_second_run_builds_nothing_and_an_empty_folder_gets_the_ready_programs",
+                   "test_an_unchanged_windows_app_still_needs_the_ready_helpers",
+                   "test_unchanged_programs_stay_in_place_and_same_size_edits_are_repaired",
+                   "test_a_screen_builds_no_helper", "test_only_the_helpers_that_link_a_changed_target_are_built"]
+          new = ["test_only_app_rejects_a_cached_helper_that_cannot_run",
+                 "test_a_matching_build_record_still_needs_runnable_helpers",
+                 "test_a_build_without_execute_permission_keeps_the_installed_helper"]
+          if linux:
+              cases += ["test_restore_execute_permission_on_an_unchanged_helper",
+                        "test_a_running_helper_finishes_while_new_launches_get_its_replacement", *new]
+          result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(BuildTests(name) for name in cases))
+          if result.testsRun != len(cases) or result.errors or result.skipped:
+              raise SystemExit("Unexpected inventory, error or skip")
+          if linux and baseline:
+              failures = {case._testMethodName: trace for case, trace in result.failures}
+              if set(failures) != set(new) or any("SystemExit not raised" not in failures[name] for name in (new[0], new[2])) or "Lists differ" not in failures[new[1]]:
+                  raise SystemExit("Incorrect baseline failure")
+          elif not result.wasSuccessful():
+              raise SystemExit("Unexpected failure")
+
+          inventory = build.HELPERS
+          fixture = BuildTests()
+          try:
+              fixture.setUp()
+              if not linux:
+                  fixture.shared_windows_build()
+              fixture.helpers()
+              for scene, path, expected in [
+                  ("warm", None, []),
+                  ("screen", "packages/Screens/Sources/Screens/code.swift", []),
+                  ("loom", "packages/Loom/Sources/Bytes/code.swift", ["PhotoService", "FilmService"]),
+              ]:
+                  times = []
+                  for i in range(6):
+                      if path:
+                          fixture.write(path, str(i))
+                      start = time.perf_counter()
+                      built = fixture.helpers()
+                      elapsed = time.perf_counter() - start
+                      fixture.assertEqual(built, expected)
+                      if i:
+                          times.append(round(1000 * elapsed, 2))
+                  print(scene, "ms", times, "median", statistics.median(times), "helpers", len(expected))
+          finally:
+              fixture.doCleanups()
+
+          if linux:
+              example = Path("/usr/bin/true")
+              fixture = BuildTests()
+              try:
+                  fixture.setUp()
+                  run = build.run
+
+                  def link(*command, **options):
+                      result = run(*command, **options)
+                      if "--product" in command:
+                          shutil.copy(example, options["cwd"] / "bin" / command[command.index("--product") + 1])
+                      return result
+
+                  with patch.object(build, "run", link):
+                      fixture.build_program()
+                      cached = fixture.ready / "FilmService/FilmService"
+                      installed = fixture.output / "FilmService"
+                      fixture.assertEqual(fixture.build_program("--only-app"), [])
+                      cached.chmod(0o644)
+                      (fixture.ready.parent / "last-build.json").unlink()
+                      if baseline:
+                          fixture.assertEqual(fixture.build_program("--only-app"), ["cargo"])
+                          with fixture.assertRaises(PermissionError):
+                              subprocess.run([installed], check=True, timeout=5)
+                          print("baseline --only-app installed a helper that cannot start")
+                      else:
+                          with fixture.assertRaisesRegex(SystemExit, "older: FilmService[.]"):
+                              fixture.build_program("--only-app")
+                          fixture.assertEqual(fixture.built, [])
+                          subprocess.run([installed], check=True, timeout=5)
+                          fixture.assertEqual(fixture.build_program(), ["cargo", "FilmService"])
+                          fixture.assertEqual(installed.read_bytes(), example.read_bytes())
+                          subprocess.run([installed], check=True, timeout=5)
+                          fixture.assertEqual(fixture.build_program(), [])
+                          print("candidate --only-app stopped before Cargo, FilmService alone rebuilt, launch and warm return passed")
+
+                  count = 0
+                  for names in inventory.values():
+                      for name in names:
+                          folder = fixture.ready / name
+                          folder.mkdir(exist_ok=True)
+                          for target in (folder / name, fixture.output / name):
+                              shutil.copy(example, target)
+                              count += 1
+                  print("paths", count)
+                  fixture.assertEqual(count, 32)
+                  record = fixture.ready.parent / "last-build.json"
+                  program = fixture.output / "Telegram"
+                  build.unchanged.finish(record, "same", [fixture.output, fixture.ready], program)
+                  samples = []
+                  with patch.object(build, "HELPERS", inventory), patch.object(build, "fingerprints", side_effect=AssertionError):
+                      for batch in range(10):
+                          start = time.perf_counter()
+                          for _ in range(200):
+                              found = build.unchanged.program(record, "same")
+                              if not found or (not baseline and not build.helpers_can_run(fixture.ready, Path(found).parent)):
+                                  raise SystemExit("Missed warm hit")
+                          if batch:
+                              samples.append(round((time.perf_counter() - start) * 5000, 1))
+                  print("warm output check us", samples, "median", statistics.median(samples))
+              finally:
+                  fixture.doCleanups()
+          PY
+            cmp build.py "../../../$ref-build.py"
+          done
+          sha256sum -c - <<'HASHES'
+          7be29fec8cff939c1db585e893f9033da6d92e8e15db08578fa0fe330cec41c5  build.py
+          245ae591a6c5bd34929baed74f3172f0bab13eb99eeecbd1372f299baf235e1e  test_build.py
+          HASHES
