@@ -1,0 +1,122 @@
+name: Check copied helper inputs
+'on':
+  push:
+    branches: [expl9dE/check-copied92]
+permissions: {}
+jobs:
+  helpers:
+    if: github.repository == 'expl9dE/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    steps:
+      - name: Exercise copied resources on both revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=a6a246934aaef6e787339b21a07dc132d848a283
+          git init -q
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          git -c protocol.version=2 fetch -q --no-tags --filter=blob:none --depth=2 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$base"
+          git diff --name-only "$base" FETCH_HEAD > paths
+          diff -u - paths <<'FILES'
+          .github/workflows/check-copied92.yml
+          core-xprojects/stamp.py
+          packages/TelegramHost/build.py
+          packages/TelegramHost/test_build.py
+          FILES
+          mkdir fixture
+          git -c core.autocrlf=false archive "$GITHUB_SHA" packages/TelegramHost/{build,test_build,linked,mac,requirements,unchanged}.py tools/package-app/package.py core-xprojects/stamp.py | tar -xf - -C fixture
+          git show "$base:packages/TelegramHost/build.py" > original-build.py
+          git show "$base:core-xprojects/stamp.py" > original-stamp.py
+          cp fixture/packages/TelegramHost/build.py candidate-build.py
+          cp fixture/core-xprojects/stamp.py candidate-stamp.py
+          sha256sum -c - <<'HASHES'
+          cffe4f9ba859074e07fe150c74267168736086c58ca65287bc1ec744c6f05055  original-build.py
+          8f091358ad1deb93cbaca711773da0d21dc1938170030f5055c1c35f87c50f8d  original-stamp.py
+          89721c4742debf84f9c9588fa0337bda1c8b71085512a9d9c10abeefe0895802  candidate-build.py
+          82f5e1a22e4a2565b1be345ba507f18abd9feaaaa0b8eed0a3c2a6435936d0da  candidate-stamp.py
+          0e365683b8cbd3821b200479595f6444fe523cd8dc1dd3c76ff4a962b26579a6  fixture/packages/TelegramHost/test_build.py
+          HASHES
+          cd fixture/packages/TelegramHost
+          for ref in original candidate; do
+            cp "../../../$ref-build.py" build.py
+            cp "../../../$ref-stamp.py" ../../core-xprojects/stamp.py
+            echo "$ref"
+            python -B - "$ref" <<'PY'
+          import os
+          import platform
+          import statistics
+          import sys
+          import time
+          import unittest
+          from unittest.mock import patch
+          from test_build import BuildTests, LinkedSources
+
+          print(platform.platform(), platform.machine(), os.cpu_count(), "logical processors", platform.python_version(), flush=True)
+          if platform.system() != os.environ["RUNNER_OS"]:
+              raise SystemExit("Wrong host")
+          directories = ["test_an_ignored_file_in_a_copied_directory_is_an_input", "test_windows_tracks_ignored_files_in_copied_directories"]
+          single = "test_an_ignored_resource_file_can_be_reused_until_its_contents_change"
+          names = directories + [single, "test_declared_resources_are_inputs_even_when_stamp_leaves_out_their_extension", "test_sources_named_by_swiftpm_count_even_when_git_ignores_them", "test_a_screen_builds_no_helper", "test_only_the_helpers_that_link_a_changed_target_are_built"]
+          suite = unittest.TestSuite(BuildTests(name) for name in names)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if result.testsRun != len(names) or result.errors or result.skipped:
+              raise SystemExit("Unexpected inventory, error or skip")
+          if sys.argv[1] == "original":
+              failures = {case._testMethodName: trace for case, trace in result.failures}
+              if set(failures) != set(directories + [single]) or any("SystemExit not raised" not in failures[name] for name in directories) or "FilmService" not in failures[single]:
+                  raise SystemExit("Incorrect baseline failure")
+          elif not result.wasSuccessful():
+              raise SystemExit("Unexpected failure on candidate")
+
+          fixture = BuildTests()
+          try:
+              fixture.setUp()
+              if sys.platform == "win32":
+                  fixture.shared_windows_build()
+              docs = fixture.root / "packages/Loom/Sources/Interface/Docs"
+              for i in range(52):
+                  fixture.write(docs / f"guide-{i}.md", "a" * 16384)
+              fixture.git("add", "packages/Loom/Sources/Interface/Docs")
+
+              def describe(folder):
+                  answer = fixture.describe(folder)
+                  if folder.name == "Loom":
+                      next(t for t in answer["targets"] if t["name"] == "Interface")["resources"] = [{"path": str(docs), "rule": {"copy": {}}}]
+                  return answer
+
+              with patch.object(LinkedSources, "ask", staticmethod(describe)):
+                  fixture.helpers()
+                  for scene, path, expected in [
+                      ("warm", None, []),
+                      ("screen", "packages/Screens/Sources/Screens/code.swift", []),
+                      ("loom", "packages/Loom/Sources/Bytes/code.swift", ["PhotoService", "FilmService"]),
+                  ]:
+                      times = []
+                      for i in range(6):
+                          if path:
+                              fixture.write(path, str(i))
+                          start = time.perf_counter()
+                          built = fixture.helpers()
+                          elapsed = time.perf_counter() - start
+                          fixture.assertEqual(built, expected)
+                          if i:
+                              times.append(round(1000 * elapsed, 1))
+                      print(scene, "ms", times, "median", statistics.median(times), "helpers", len(expected))
+          finally:
+              fixture.doCleanups()
+          PY
+            cmp build.py "../../../$ref-build.py"
+            cmp ../../core-xprojects/stamp.py "../../../$ref-stamp.py"
+          done
+          sha256sum -c - <<'HASHES'
+          89721c4742debf84f9c9588fa0337bda1c8b71085512a9d9c10abeefe0895802  build.py
+          82f5e1a22e4a2565b1be345ba507f18abd9feaaaa0b8eed0a3c2a6435936d0da  ../../core-xprojects/stamp.py
+          0e365683b8cbd3821b200479595f6444fe523cd8dc1dd3c76ff4a962b26579a6  test_build.py
+          HASHES
