@@ -1,0 +1,66 @@
+name: Check FFmpeg cache headers
+'on':
+  push:
+    branches: [expl9dE/check-ffmpeg-headers]
+permissions: {}
+jobs:
+  ffmpeg:
+    if: github.repository == 'expl9dE/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Check preflight and rebuilds on both architectures with a simulated toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONUTF8=1
+          base=cda94876f12bd77f712ae32c91a23e62bc3cc0f1
+          git init -q
+          git config core.autocrlf false
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          git -c protocol.version=2 fetch -q --no-tags --filter=blob:none --depth=2 origin refs/heads/expl9dE/ffmpeg-entry-headers
+          candidate=$(git rev-parse FETCH_HEAD)
+          test "$(git show -s --format=%P "$candidate")" = "$base"
+          test "$(git rev-parse "$candidate^{tree}")" = "5ab6de8d8df433cb205615c1050ca17e8bab1928"
+          echo "Verified $candidate"
+          mkdir sample
+          git archive "$candidate" core-xprojects/stamp.py core-xprojects/calls/{calls,calls_windows}.py core-xprojects/ffmpeg/{ffmpeg_windows.py,test_ffmpeg_windows.py,ffmpeg/build.sh} packages/TelegramHost/{test_build,build,requirements,linked,mac,unchanged}.py tools/package-app/package.py tools/engine/{stage.py,files.py,generated.py,Package.swift} packages/TelegramCallsCore/Package.swift core-xprojects/libopus/libopus/build.sh | tar -xf - -C sample
+          script=core-xprojects/ffmpeg/ffmpeg_windows.py
+          git show "$base:$script" >before.py
+          cp "sample/$script" after.py
+          cd sample
+          export TMPDIR
+          TMPDIR=$(python -B -c 'import tempfile; from pathlib import Path; print(Path(tempfile.gettempdir()).resolve(strict=True).as_posix(), end="")')
+          cp ../before.py "$script"
+          python -B - <<'PY'
+          import os
+          import platform
+          import sys
+          import unittest
+          from collections import Counter
+
+          print(platform.platform(), platform.machine(), platform.python_version())
+          assert platform.system() == os.environ["RUNNER_OS"]
+          cases = [
+              "core-xprojects.ffmpeg.test_ffmpeg_windows.FFmpegWindowsTests.test_a_completed_cache_with_a_damaged_library_or_header_is_rebuilt",
+              "packages.TelegramHost.test_build.FfmpegPreflightTests.test_incomplete_windows_ffmpeg_cache_needs_tools_before_building",
+          ]
+          result = unittest.TestResult()
+          unittest.defaultTestLoader.loadTestsFromNames(cases).run(result)
+          assert result.testsRun == 2 and not result.errors and not result.skipped, result.errors
+          observed = Counter()
+          for test, trace in result.failures:
+              key = test.test_case.id()
+              assert ("0 != 5" if key == cases[0] else "not found in 'the call engine build began'") in trace, trace
+              observed[key, test.params["name"]] += 1
+          expected = Counter({(case, f"include/lib{name}/{name}.h"): 6 for case in cases for name in ("avformat", "avcodec", "swresample")})
+          assert observed == expected, observed
+          print("Before: 18 missed rebuilds and 18 missed preflight errors")
+          PY
+          cp ../after.py "$script"
+          python -B -m unittest -v core-xprojects.ffmpeg.test_ffmpeg_windows packages.TelegramHost.test_build.FfmpegPreflightTests packages.TelegramHost.test_build.CallPreflightTests
+          cmp "$script" ../after.py
