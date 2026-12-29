@@ -1,0 +1,178 @@
+name: Check TelegramHost tools
+'on':
+  push:
+    branches: [expl9dE/check-host-tools]
+permissions: {}
+jobs:
+  check:
+    if: github.repository == 'expl9dE/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        target: [pages, helpers]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Verify both revisions and run the tool
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          export PYTHONUTF8=1
+          base=d6113e4277457e701e427edf9cdd77fdec6df9ad
+          git init -q
+          git config core.autocrlf false
+          git remote add origin https://github.com/expl9dE/telegram-macos.git
+          verified() {
+            git -c protocol.version=2 fetch --quiet --depth=2 --no-tags --filter=blob:none origin "refs/heads/expl9dE/$1" || return 1
+            test "$(git show -s --format=%P FETCH_HEAD)" = "$base" || return 1
+            test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$2" || return 1
+            git rev-parse FETCH_HEAD
+          }
+          flags=$(verified helper-rust-inputs ac70afbba7415eecce9bd1d31b432c88f4559b94) || exit 1
+          survey=$(verified survey-chat-switcher 8d6ad24504d38fd0b236d2904946bde3a5d4a8ef) || exit 1
+          echo "Verified flags $flags and survey $survey"
+          if [[ "$TARGET" == pages ]]; then
+          mkdir sample
+          git archive "$survey" packages/TelegramHost/{pages,test_pages,test_pages_terminal}.py packages/ChatListUI/Sources/ChatListUI/Loom/chat.switcher.loom | tar -xf - -C sample
+          cd sample/packages/TelegramHost
+          python -B -m unittest -q test_pages test_pages_terminal
+          python -B - <<'PY'
+          import pages
+          source = pages.documents()["chat.switcher"].read_text(encoding="utf-8")
+          assert "requires account, ids" in source
+          ids = pages.request({"id": "chat.switcher", "requires": ["account", "ids"]}, source)["state"]["ids"]
+          assert ids == ["7770002", "4302737396", "8597704792"]
+          print("chat.switcher", ids)
+          PY
+          else
+          mkdir sample
+          git archive "$flags" packages/TelegramHost/{build,test_build,linked,mac,requirements,unchanged}.py tools/package-app/package.py core-xprojects/{stamp.py,loom-media/build.sh,keep-c-functions.sh} | tar -xf - -C sample
+          git show "$base:packages/TelegramHost/build.py" > before.py
+          cp sample/packages/TelegramHost/build.py after.py
+          cd sample/packages/TelegramHost
+          for ref in before after; do
+            cp "../../../$ref.py" build.py
+            python -B - "$ref" <<'PY'
+          import os
+          import platform
+          import statistics
+          import sys
+          import time
+          from unittest.mock import patch
+          import build
+          from test_build import BuildTests
+
+          print(platform.platform(), platform.machine(), os.cpu_count(), "logical processors", platform.python_version())
+          fixture = BuildTests()
+          try:
+              fixture.setUp()
+              windows = sys.platform == "win32"
+              if windows:
+                  fixture.shared_windows_build()
+              script = "films/build.sh"
+              library = "films.lib" if windows else "libfilms.a"
+              fixture.write("core-xprojects/" + script, "build")
+              libraries = [(script, "films", "packages/Photos/Sources/PhotoCore", "x64")]
+
+              def compile_library(script):
+                  fixture.write("core-xprojects/films/build/x64/" + library, "built")
+
+              with patch.multiple(build, HELPER_LIBRARIES=libraries, RUST=[], rust_library=fixture.rust_library, bash=compile_library):
+                  fixture.helpers(libraries=libraries)
+                  fixture.check()
+                  for scene, path, expected in [
+                      ("warm", None, []),
+                      ("screen", "packages/Screens/Sources/Screens/code.swift", []),
+                      ("loom", "packages/Loom/Sources/Bytes/code.swift", ["PhotoService", "FilmService"]),
+                  ]:
+                      times = []
+                      for i in range(6):
+                          if path:
+                              fixture.write(path, str(i))
+                          start = time.perf_counter()
+                          built = fixture.helpers(libraries=libraries)
+                          elapsed = time.perf_counter() - start
+                          fixture.assertEqual(built, expected)
+                          if i:
+                              times.append(round(1000 * elapsed, 2))
+                      print(sys.argv[1], scene, "ms", times, "median", statistics.median(times), "helpers", len(expected))
+          finally:
+              fixture.doCleanups()
+          PY
+            python -B - "$ref" <<'PY'
+          import os
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+          import build
+
+          base = sys.argv[1] == "before"
+          src = build.ROOT
+          os.environ["CARGO_NET_OFFLINE"] = "true"
+          with tempfile.TemporaryDirectory() as work:
+              root = Path(work).resolve()
+              build.ROOT, build.RUST = root, []
+              project = "packages/Loom/Devkit/media"
+              crate = root / project
+              (crate / "src").mkdir(parents=True)
+              windows = build.SYSTEM == "Windows"
+              kind = "cdylib" if windows else "staticlib"
+              (crate / "Cargo.toml").write_text(f'[package]\nname="probe"\nversion="0.1.0"\nedition="2021"\n[lib]\nname="loom_media"\ncrate-type=["{kind}"]\n')
+              (crate / "src/lib.rs").write_text('#![allow(unexpected_cfgs)]\n#[used]\n#[no_mangle]\npub static MARK: [u8; 23] = if cfg!(t97) { *b"PROBE_T97_ENABLED_FLAGS" } else { *b"PROBE_T97_DEFAULT_FLAGS" };\n')
+              script = "loom-media/build.sh"
+              home = root / "core-xprojects"
+              folder = home / "loom-media/build"
+              folder.mkdir(parents=True)
+              for name in (script, "keep-c-functions.sh"):
+                  shutil.copyfile(src / "core-xprojects" / name, home / name)
+              (root / ".gitignore").write_text("build\n")
+              for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
+                  os.environ.pop(key, None)
+              subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=crate, check=True)
+              for args in (["init", "-q"], ["add", "."]):
+                  subprocess.run(["git", *args], cwd=root, check=True)
+
+              def rust(allow=True):
+                  return build.rust_library(script, "loom_media", project, build=allow)
+
+              def enabled():
+                  binary = (folder / ("loom_media.dll" if windows else "libloom_media.a")).read_bytes()
+                  assert (b"PROBE_T97_ENABLED_FLAGS" in binary) != (b"PROBE_T97_DEFAULT_FLAGS" in binary)
+                  return b"PROBE_T97_ENABLED_FLAGS" in binary
+
+              assert rust() and not enabled() and rust(False)
+              os.environ["RUSTFLAGS"] = "--cfg=t97"
+              reused = rust(False)
+              assert rust()
+              observed = enabled()
+              (folder / "stamp").unlink()
+              assert rust() and enabled()
+              print(sys.argv[1], "reused", reused, "flag in binary", observed, "forced", enabled())
+              assert (reused, observed) == ((True, False) if base else (False, True))
+              if not base:
+                  os.environ["CARGO_ENCODED_RUSTFLAGS"] = ""
+                  assert not rust(False) and rust() and not enabled()
+                  os.environ["RUSTFLAGS"] = "--cfg=shadowed"
+                  assert rust(False)
+                  del os.environ["CARGO_ENCODED_RUSTFLAGS"]
+                  assert not rust(False) and rust() and not enabled() and rust(False)
+                  os.environ["CARGO_ENCODED_RUSTFLAGS"] = "--cfg\x1ft97"
+                  assert not rust(False) and rust() and enabled() and rust(False)
+                  print("encoded empty, shadowed change, removal and encoded argv OK")
+          PY
+            cmp build.py "../../../$ref.py"
+          done
+          python -B -m unittest -v \
+            test_build.BuildTests.test_a_second_run_builds_nothing_and_an_empty_folder_gets_the_ready_programs \
+            test_build.BuildTests.test_manifests_libraries_flags_and_the_compiler_count \
+            test_build.BuildTests.test_unchanged_programs_stay_in_place_and_same_size_edits_are_repaired \
+            test_build.BuildTests.test_a_screen_builds_no_helper \
+            test_build.BuildTests.test_only_the_helpers_that_link_a_changed_target_are_built \
+            test_build.BuildTests.test_only_the_helpers_linked_to_a_rust_library_follow_its_compiler_flags \
+            test_build.BuildTests.test_an_old_library_stamp_does_not_identify_the_rust_flags
+          fi
