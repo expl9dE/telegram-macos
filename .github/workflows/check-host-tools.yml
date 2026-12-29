@@ -38,7 +38,21 @@ jobs:
           mkdir sample
           git archive "$survey" packages/TelegramHost/{pages,test_pages,test_pages_terminal}.py packages/ChatListUI/Sources/ChatListUI/Loom/chat.switcher.loom | tar -xf - -C sample
           cd sample/packages/TelegramHost
-          python -B -m unittest -q test_pages test_pages_terminal
+          python -B - <<'PY'
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          env = dict(os.environ, TMPDIR=str(Path(tempfile.gettempdir()).resolve(strict=True)))
+          python = [sys.executable, "-B"]
+          probe = "import tempfile; print(tempfile.gettempdir())"
+          actual = subprocess.check_output([*python, "-c", probe], env=env, text=True)
+          if actual.rstrip("\r\n") != env["TMPDIR"]:
+              sys.exit("The test interpreter did not select the resolved temporary folder")
+          subprocess.run([*python, "-m", "unittest", "-q", "test_pages", "test_pages_terminal"], env=env, check=True)
+          PY
           python -B - <<'PY'
           import pages
           source = pages.documents()["chat.switcher"].read_text(encoding="utf-8")
